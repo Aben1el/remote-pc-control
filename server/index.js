@@ -3,96 +3,1292 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const QRCode = require('qrcode');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
-
-const PORT = 3000;
-const workspaceFile = path.join(__dirname, 'workspaces.json');
-
-app.use(express.static(path.join(__dirname, '../public')));
-app.use(express.json()); // Allow receiving JSON data
-
-// Helper: Load workspaces from file, or create default if it doesn't exist
-function getWorkspaces() {
-    if (!fs.existsSync(workspaceFile)) {
-        const defaults = {
-            "WORK": ["https://github.com/dashboard", "https://chat.qwen.ai", "https://open.spotify.com"],
-            "GAMING": ["fastclient", "discord", "https://open.spotify.com"],
-            "TRADE": ["https://www.tradingview.com", "https://kick.com/tjr", "https://open.spotify.com"],
-            "CHILL": ["https://www.lookmovie2.to/", "telegram", "https://www.youtube.com/"]
-        };
-        fs.writeFileSync(workspaceFile, JSON.stringify(defaults, null, 2));
-        return defaults;
+function isAllowedOrigin(origin) {
+    if (!origin) return true; // native mobile apps, curl, same-origin
+    if (origin === 'null') return true; // file:// WebView
+    try {
+        const parsed = new URL(origin);
+        const host = parsed.hostname;
+        if (
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host === '::1' ||
+            host === 'appassets.androidplatform.net' ||
+            parsed.protocol === 'capacitor:' ||
+            parsed.protocol === 'ionic:'
+        ) {
+            return true;
+        }
+        // Allow private LAN IPv4 origins (Wi-Fi / hotspot / Ethernet)
+        if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
     }
-    return JSON.parse(fs.readFileSync(workspaceFile, 'utf8'));
 }
 
-// Helper: Safely run Windows commands
-function runCommand(command) {
-    exec(command, (error) => {
+const io = new Server(server, {
+    cors: {
+        origin: (origin, callback) => {
+            callback(null, isAllowedOrigin(origin));
+        },
+        methods: ['GET', 'POST']
+    },
+    pingTimeout: 20000,
+    pingInterval: 10000
+});
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_WINDOWS = process.platform === 'win32';
+const isPackaged = typeof process.pkg !== 'undefined';
+const baseDir = isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..');
+const publicDir = path.join(baseDir, 'public');
+const configFile = path.join(baseDir, 'config.json');
+const pairedDevicesFile = path.join(baseDir, 'paired_devices.json');
+const legacyWorkspacesFile = path.join(__dirname, 'workspaces.json');
+
+const APP_VERSION = '2.0.0';
+const MAX_ACTIVITY_LOG = 80;
+const MAX_PAIR_ATTEMPTS = 5;
+const PAIR_LOCKOUT_MS = 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const LAUNCH_COOLDOWN_MS = 1000;
+const POWER_COOLDOWN_MS = 1500;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_ROLES = new Set(['owner', 'member', 'guest']);
+const DANGEROUS_SHELL_CHARS = /[&|;^<>"'`$\r\n]/;
+
+const DEFAULT_SHARED_WORKSPACES = {
+    WORK: [
+        'https://github.com',
+        'https://mail.google.com',
+        'https://calendar.google.com'
+    ],
+    MEDIA: [
+        'https://open.spotify.com',
+        'https://www.youtube.com'
+    ],
+    GAMING: [
+        'steam',
+        'discord'
+    ],
+    FOCUS: [
+        'notepad',
+        'wt'
+    ]
+};
+
+const ROLE_PRESETS = {
+    owner: {
+        canLockSleep: true,
+        canShutdown: true,
+        canEditOwnWorkspaces: true,
+        canEditSharedWorkspaces: true,
+        canViewShared: true
+    },
+    member: {
+        canLockSleep: true,
+        canShutdown: false,
+        canEditOwnWorkspaces: true,
+        canEditSharedWorkspaces: false,
+        canViewShared: true
+    },
+    guest: {
+        canLockSleep: false,
+        canShutdown: false,
+        canEditOwnWorkspaces: false,
+        canEditSharedWorkspaces: false,
+        canViewShared: true
+    }
+};
+
+// Runtime state
+let pairingCode = generatePairingCode();
+const activeDeviceSockets = new Map(); // deviceId -> Set<socketId>
+const adminSessions = new Map(); // sessionToken -> expiresAtMs
+const pairAttemptsByIp = new Map(); // ip -> { count, lockedUntil }
+const socketLastLaunch = new Map(); // socketId -> timestamp
+const socketLastPower = new Map(); // socketId -> timestamp
+const serverStartTime = Date.now();
+
+// --- File & JSON Helpers ---
+function writeJsonAtomic(filePath, data) {
+    const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+}
+
+function readJsonSafe(filePath, fallback) {
+    if (!fs.existsSync(filePath)) return fallback;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
+    } catch (error) {
+        console.error(`Failed to read ${path.basename(filePath)}: ${error.message}`);
+        return fallback;
+    }
+}
+
+function loadLegacyWorkspaces() {
+    const legacy = readJsonSafe(legacyWorkspacesFile, null);
+    const cleaned = legacy ? sanitizeWorkspaces(legacy) : null;
+    return cleaned && Object.keys(cleaned).length > 0 ? cleaned : cloneObj(DEFAULT_SHARED_WORKSPACES);
+}
+
+function cloneObj(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+
+function defaultConfig() {
+    return {
+        pcName: os.hostname() || 'Windows PC',
+        defaultRole: 'member',
+        pairingEnabled: true,
+        rotateCodeOnPair: false,
+        embedCodeInQr: true,
+        selectedIp: null,
+        adminPasswordHash: null,
+        sharedWorkspaces: loadLegacyWorkspaces(),
+        activityLog: []
+    };
+}
+
+function loadConfig() {
+    const defaults = defaultConfig();
+    if (!fs.existsSync(configFile)) {
+        writeJsonAtomic(configFile, defaults);
+        return defaults;
+    }
+    const raw = readJsonSafe(configFile, defaults);
+    return {
+        pcName: typeof raw.pcName === 'string' && raw.pcName.trim() ? raw.pcName.trim().slice(0, 48) : defaults.pcName,
+        defaultRole: VALID_ROLES.has(raw.defaultRole) ? raw.defaultRole : 'member',
+        pairingEnabled: typeof raw.pairingEnabled === 'boolean' ? raw.pairingEnabled : true,
+        rotateCodeOnPair: Boolean(raw.rotateCodeOnPair),
+        embedCodeInQr: typeof raw.embedCodeInQr === 'boolean' ? raw.embedCodeInQr : true,
+        selectedIp: typeof raw.selectedIp === 'string' && raw.selectedIp.trim() ? raw.selectedIp.trim() : null,
+        adminPasswordHash: typeof raw.adminPasswordHash === 'string' && raw.adminPasswordHash.includes(':') ? raw.adminPasswordHash : null,
+        sharedWorkspaces: sanitizeWorkspaces(raw.sharedWorkspaces) || cloneObj(DEFAULT_SHARED_WORKSPACES),
+        activityLog: Array.isArray(raw.activityLog) ? raw.activityLog.slice(0, MAX_ACTIVITY_LOG) : []
+    };
+}
+
+function saveConfig(cfg) {
+    writeJsonAtomic(configFile, cfg);
+}
+
+function normalizePermissions(role, perms) {
+    const base = ROLE_PRESETS[VALID_ROLES.has(role) ? role : 'member'];
+    if (!perms || typeof perms !== 'object') return { ...base };
+    return {
+        canLockSleep: typeof perms.canLockSleep === 'boolean' ? perms.canLockSleep : base.canLockSleep,
+        canShutdown: typeof perms.canShutdown === 'boolean' ? perms.canShutdown : base.canShutdown,
+        canEditOwnWorkspaces: typeof perms.canEditOwnWorkspaces === 'boolean' ? perms.canEditOwnWorkspaces : base.canEditOwnWorkspaces,
+        canEditSharedWorkspaces: typeof perms.canEditSharedWorkspaces === 'boolean' ? perms.canEditSharedWorkspaces : base.canEditSharedWorkspaces,
+        canViewShared: typeof perms.canViewShared === 'boolean' ? perms.canViewShared : base.canViewShared
+    };
+}
+
+function loadPairedDevices() {
+    if (!fs.existsSync(pairedDevicesFile)) {
+        writeJsonAtomic(pairedDevicesFile, {});
+        return {};
+    }
+    const raw = readJsonSafe(pairedDevicesFile, {});
+    let mutated = false;
+    const normalized = {};
+
+    for (const [token, info] of Object.entries(raw)) {
+        if (!token || FORBIDDEN_KEYS.has(token) || !info || typeof info !== 'object') {
+            mutated = true;
+            continue;
+        }
+        const role = VALID_ROLES.has(info.role) ? info.role : 'member';
+        const id = typeof info.id === 'string' && info.id.startsWith('dev_')
+            ? info.id
+            : `dev_${crypto.createHash('sha256').update(token).digest('hex').slice(0, 10)}`;
+        if (!info.id || !info.role || !info.permissions || !info.name) {
+            mutated = true;
+        }
+        normalized[token] = {
+            id,
+            name: typeof info.name === 'string' && info.name.trim() ? info.name.trim().slice(0, 40) : `Device ${id.slice(-4)}`,
+            userAgent: typeof info.userAgent === 'string' ? info.userAgent.slice(0, 80) : 'Browser',
+            role,
+            permissions: normalizePermissions(role, info.permissions),
+            connectedAt: info.connectedAt || new Date().toISOString(),
+            lastSeen: info.lastSeen || info.connectedAt || new Date().toISOString(),
+            workspaces: sanitizeWorkspaces(info.workspaces) || {}
+        };
+    }
+
+    if (mutated) {
+        writeJsonAtomic(pairedDevicesFile, normalized);
+    }
+    return normalized;
+}
+
+function savePairedDevices(devices) {
+    writeJsonAtomic(pairedDevicesFile, devices);
+}
+
+function findDeviceById(devices, deviceId) {
+    for (const [token, info] of Object.entries(devices)) {
+        if (info.id === deviceId) return { token, info };
+    }
+    return null;
+}
+
+// --- Security & Crypto Helpers ---
+function generatePairingCode() {
+    return String(crypto.randomInt(100000, 1000000));
+}
+
+function generateDeviceToken() {
+    return `token_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+function generateDeviceId() {
+    return `dev_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function safeEqualString(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const bufA = Buffer.from(a);
+    const bufB = Buffer.from(b);
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function hashPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+    if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, keyHex] = parts;
+    if (!salt || !keyHex) return false;
+    try {
+        const derived = crypto.scryptSync(password, salt, 64);
+        const keyBuf = Buffer.from(keyHex, 'hex');
+        if (derived.length !== keyBuf.length) return false;
+        return crypto.timingSafeEqual(derived, keyBuf);
+    } catch {
+        return false;
+    }
+}
+
+function createAdminSession() {
+    const token = `adm_${crypto.randomBytes(24).toString('hex')}`;
+    adminSessions.set(token, Date.now() + ADMIN_SESSION_TTL_MS);
+    return token;
+}
+
+function isValidAdminSession(sessionToken) {
+    const cfg = loadConfig();
+    if (!cfg.adminPasswordHash) return true; // No password set -> open local admin
+    if (typeof sessionToken !== 'string' || !sessionToken) return false;
+    const exp = adminSessions.get(sessionToken);
+    if (!exp || Date.now() > exp) {
+        adminSessions.delete(sessionToken);
+        return false;
+    }
+    return true;
+}
+
+function summarizeUserAgent(ua) {
+    if (typeof ua !== 'string' || !ua) return 'Unknown device';
+    let osName = 'Device';
+    if (/iPhone/i.test(ua)) osName = 'iPhone';
+    else if (/iPad/i.test(ua)) osName = 'iPad';
+    else if (/Android/i.test(ua)) osName = 'Android';
+    else if (/Windows/i.test(ua)) osName = 'Windows';
+    else if (/Mac OS X/i.test(ua)) osName = 'Mac';
+    else if (/Linux/i.test(ua)) osName = 'Linux';
+
+    let browser = '';
+    if (/Edg\//i.test(ua)) browser = 'Edge';
+    else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+    else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+    else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+    return browser ? `${osName} · ${browser}` : osName;
+}
+
+function getNetworkInterfaces() {
+    const list = [];
+    const interfaces = os.networkInterfaces();
+    for (const [name, addrs] of Object.entries(interfaces)) {
+        for (const iface of addrs || []) {
+            if (iface.family === 'IPv4' && !iface.internal) {
+                list.push({ name, address: iface.address });
+            }
+        }
+    }
+    if (list.length === 0) {
+        list.push({ name: 'Localhost', address: '127.0.0.1' });
+    }
+    return list;
+}
+
+function getActiveIp(cfg) {
+    const interfaces = getNetworkInterfaces();
+    if (cfg && cfg.selectedIp) {
+        const match = interfaces.find((i) => i.address === cfg.selectedIp);
+        if (match) return match.address;
+    }
+    // Prefer typical home/office LAN ranges (192.168.*, 10.*, 172.16-31.*)
+    const privateLan = interfaces.find((i) =>
+        /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(i.address)
+    );
+    return (privateLan || interfaces[0]).address;
+}
+
+function getPairingUrl(cfg, customOrigin) {
+    let baseUrl = customOrigin;
+    if (!baseUrl) {
+        const ip = getActiveIp(cfg);
+        baseUrl = `http://${ip}:${PORT}`;
+    }
+    if (cfg.embedCodeInQr && cfg.pairingEnabled) {
+        return `${baseUrl}/?code=${pairingCode}`;
+    }
+    return baseUrl;
+}
+
+async function generateQrDataUrl(url) {
+    try {
+        return await QRCode.toDataURL(url, {
+            margin: 1,
+            width: 240,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#000000', light: '#ffffff' }
+        });
+    } catch (error) {
+        console.error(`QR generation failed: ${error.message}`);
+        return null;
+    }
+}
+
+// --- Activity Log ---
+function addActivity(actor, type, message) {
+    const cfg = loadConfig();
+    const entry = {
+        id: crypto.randomBytes(4).toString('hex'),
+        time: new Date().toISOString(),
+        actor: String(actor || 'System').slice(0, 40),
+        type: String(type || 'info'),
+        message: String(message || '').slice(0, 140)
+    };
+    cfg.activityLog = [entry, ...(cfg.activityLog || [])].slice(0, MAX_ACTIVITY_LOG);
+    saveConfig(cfg);
+    return entry;
+}
+
+// --- Validation & Command Execution ---
+function sanitizeWorkspaces(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return null;
+    }
+    const clean = {};
+    for (const [key, value] of Object.entries(input)) {
+        const trimmedKey = String(key).trim().slice(0, 36);
+        if (!trimmedKey || FORBIDDEN_KEYS.has(trimmedKey) || !Array.isArray(value)) {
+            continue;
+        }
+        clean[trimmedKey] = value
+            .filter((item) => typeof item === 'string')
+            .map((item) => item.trim().slice(0, 300))
+            .filter(Boolean)
+            .slice(0, 20);
+    }
+    return clean;
+}
+
+function isSafeLaunchTarget(target) {
+    if (typeof target !== 'string') return false;
+    const trimmed = target.trim();
+    if (!trimmed || trimmed.length > 300) return false;
+    if (DANGEROUS_SHELL_CHARS.test(trimmed)) return false;
+    try {
+        const url = new URL(trimmed);
+        return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+        return /^[a-zA-Z0-9._\-:\\/ ()]+$/.test(trimmed);
+    }
+}
+
+function runWindowsCommand(file, args, description) {
+    if (!IS_WINDOWS) {
+        console.log(`[Simulated on ${process.platform}] ${description}`);
+        return;
+    }
+    execFile(file, args, { shell: false }, (error) => {
         if (error) console.error(`Command error: ${error.message}`);
     });
 }
 
-io.on('connection', (socket) => {
-    console.log('Mobile device connected.');
-    socket.emit('pc_status', { status: 'online' });
+function buildPublicDeviceList(devices) {
+    return Object.values(devices)
+        .map((d) => ({
+            id: d.id,
+            name: d.name,
+            userAgent: d.userAgent,
+            role: d.role,
+            permissions: d.permissions,
+            connectedAt: d.connectedAt,
+            lastSeen: d.lastSeen,
+            online: (activeDeviceSockets.get(d.id)?.size || 0) > 0,
+            workspaceCount: Object.keys(d.workspaces || {}).length
+        }))
+        .sort((a, b) => Number(b.online) - Number(a.online) || new Date(b.lastSeen) - new Date(a.lastSeen));
+}
 
-    // 1. Power Actions
-    socket.on('power_action', (action) => {
-        console.log(`Received action: ${action}`);
-        switch(action) {
-                        case 'sleep': 
-                runCommand('rundll32.exe powrprof.dll,SetSuspendState 0,1,0'); 
-                break;
-            case 'shutdown': runCommand('shutdown /s /t 0'); break;
-            case 'restart': runCommand('shutdown /r /t 0'); break;
-            case 'lock': runCommand('rundll32.exe user32.dll,LockWorkStation'); break;
+async function buildAdminPayload(customOrigin) {
+    const cfg = loadConfig();
+    const devices = loadPairedDevices();
+    const interfaces = getNetworkInterfaces();
+    const activeIp = getActiveIp(cfg);
+    const pairUrl = getPairingUrl(cfg, customOrigin);
+    const qrDataUrl = await generateQrDataUrl(pairUrl);
+
+    return {
+        pcName: cfg.pcName,
+        version: APP_VERSION,
+        hostname: os.hostname(),
+        platform: process.platform,
+        isWindows: IS_WINDOWS,
+        uptimeSeconds: Math.floor((Date.now() - serverStartTime) / 1000),
+        port: PORT,
+        code: pairingCode,
+        ip: activeIp,
+        selectedIp: cfg.selectedIp,
+        interfaces,
+        pairUrl,
+        qrDataUrl,
+        pairingEnabled: cfg.pairingEnabled,
+        rotateCodeOnPair: cfg.rotateCodeOnPair,
+        embedCodeInQr: cfg.embedCodeInQr,
+        defaultRole: cfg.defaultRole,
+        hasAdminPassword: Boolean(cfg.adminPasswordHash),
+        devices: buildPublicDeviceList(devices),
+        sharedWorkspaces: cfg.sharedWorkspaces,
+        activityLog: cfg.activityLog
+    };
+}
+
+async function emitAdminUpdate() {
+    const payload = await buildAdminPayload();
+    for (const [, s] of io.sockets.sockets) {
+        if (s.data && s.data.isAdmin) {
+            s.emit('admin_data_update', payload);
         }
-    });
+    }
+}
 
-    // 2. Workspace Launching
-    socket.on('launch_workspace', (workspaceName) => {
-        console.log(`Launching workspace: ${workspaceName}`);
-        const workspaces = getWorkspaces();
-        const items = workspaces[workspaceName];
+function buildDeviceStatePayload(info, cfg) {
+    return {
+        pcName: cfg.pcName,
+        device: {
+            id: info.id,
+            name: info.name,
+            role: info.role,
+            permissions: info.permissions
+        },
+        sharedWorkspaces: info.permissions.canViewShared ? cfg.sharedWorkspaces : {},
+        personalWorkspaces: info.workspaces || {}
+    };
+}
 
-        if (items && Array.isArray(items)) {
-            items.forEach((item, index) => {
-                // Add a small delay between each launch to prevent PC lag
-                setTimeout(() => {
-                    // The Windows 'start' command handles both URLs and app names perfectly
-                    runCommand(`start "" "${item}"`);
-                }, 800 * index); // 800ms delay between each item
-            });
-            socket.emit('command_status', { success: true, message: `Launched ${workspaceName}` });
-        } else {
-            socket.emit('command_status', { success: false, message: 'Workspace not found' });
+function notifyDeviceUpdate(deviceId) {
+    const devices = loadPairedDevices();
+    const found = findDeviceById(devices, deviceId);
+    if (!found) return;
+    const cfg = loadConfig();
+    const payload = buildDeviceStatePayload(found.info, cfg);
+    for (const sid of activeDeviceSockets.get(deviceId) || []) {
+        const s = io.sockets.sockets.get(sid);
+        if (s) s.emit('device_state_update', payload);
+    }
+}
+
+function broadcastSharedWorkspaces() {
+    const cfg = loadConfig();
+    const devices = loadPairedDevices();
+    for (const [deviceId, sids] of activeDeviceSockets.entries()) {
+        const found = findDeviceById(devices, deviceId);
+        if (!found) continue;
+        const shared = found.info.permissions.canViewShared ? cfg.sharedWorkspaces : {};
+        for (const sid of sids) {
+            const s = io.sockets.sockets.get(sid);
+            if (s) s.emit('shared_workspaces_update', shared);
         }
-    });
+    }
+}
 
-    // 3. Get current workspaces (for the phone to display)
-    socket.on('get_workspaces', () => {
-        socket.emit('workspaces_list', getWorkspaces());
-    });
-
-    // 4. Save updated workspaces from the phone
-    socket.on('save_workspaces', (newWorkspaces) => {
-        try {
-            fs.writeFileSync(workspaceFile, JSON.stringify(newWorkspaces, null, 2));
-            socket.emit('command_status', { success: true, message: 'Workspaces saved!' });
-        } catch (error) {
-            socket.emit('command_status', { success: false, message: 'Failed to save' });
+function revokeDeviceSockets(deviceId, reason) {
+    const sids = activeDeviceSockets.get(deviceId);
+    if (!sids) return;
+    for (const sid of sids) {
+        const s = io.sockets.sockets.get(sid);
+        if (s) {
+            s.data.deviceToken = null;
+            s.data.deviceId = null;
+            s.emit('device_unpaired', { reason: reason || 'This device was unpaired from the PC.' });
         }
-    });
+    }
+    activeDeviceSockets.delete(deviceId);
+}
 
-    socket.on('disconnect', () => console.log('Disconnected.'));
+function markSocketOnline(deviceId, socketId) {
+    if (!activeDeviceSockets.has(deviceId)) {
+        activeDeviceSockets.set(deviceId, new Set());
+    }
+    activeDeviceSockets.get(deviceId).add(socketId);
+}
+
+function markSocketOffline(deviceId, socketId) {
+    if (!deviceId) return;
+    const set = activeDeviceSockets.get(deviceId);
+    if (!set) return;
+    set.delete(socketId);
+    if (set.size === 0) activeDeviceSockets.delete(deviceId);
+}
+
+function getClientIp(socket) {
+    const forwarded = socket.handshake.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+        return forwarded.split(',')[0].trim();
+    }
+    return socket.handshake.address || socket.id;
+}
+
+// --- HTTP Routes ---
+app.use(express.json({ limit: '100kb' }));
+
+// CORS for Android / mobile companion discovery endpoints
+app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && isAllowedOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+    }
+    next();
 });
 
+app.get('/api/health', (req, res) => {
+    const cfg = loadConfig();
+    res.setHeader('Cache-Control', 'no-store').json({
+        ok: true,
+        app: 'pc-command-center',
+        pcName: cfg.pcName,
+        version: APP_VERSION,
+        pairingEnabled: cfg.pairingEnabled,
+        uptimeSeconds: Math.floor((Date.now() - serverStartTime) / 1000)
+    });
+});
+
+app.get('/api/info', (req, res) => {
+    const cfg = loadConfig();
+    res.setHeader('Cache-Control', 'no-store').json({
+        app: 'pc-command-center',
+        pcName: cfg.pcName,
+        version: APP_VERSION,
+        pairingEnabled: cfg.pairingEnabled
+    });
+});
+
+app.get('/api/qr', async (req, res) => {
+    const cfg = loadConfig();
+    const url = getPairingUrl(cfg);
+    const dataUrl = await generateQrDataUrl(url);
+    if (!dataUrl) {
+        res.status(500).json({ error: 'QR generation failed' });
+        return;
+    }
+    const base64 = dataUrl.split(',')[1];
+    res.type('png').setHeader('Cache-Control', 'no-store').send(Buffer.from(base64, 'base64'));
+});
+
+app.get('/admin', (req, res) => {
+    const adminPath = path.join(publicDir, 'admin.html');
+    if (!fs.existsSync(adminPath)) {
+        res.status(404).send('admin.html not found');
+        return;
+    }
+    const cfg = loadConfig();
+    const html = fs.readFileSync(adminPath, 'utf8')
+        .replace(/__CODE__/g, pairingCode)
+        .replace(/__IP__/g, getActiveIp(cfg))
+        .replace(/__PORT__/g, String(PORT));
+    res.type('html')
+        .setHeader('Cache-Control', 'no-cache, must-revalidate')
+        .send(html);
+});
+
+app.use(express.static(publicDir, {
+    etag: true,
+    setHeaders: (res, filePath) => {
+        if (path.basename(filePath) === 'sw.js') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+        } else if (/\.(html|js|css)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        }
+    }
+}));
+
+// --- Socket.IO ---
+io.on('connection', (socket) => {
+    const clientIp = getClientIp(socket);
+    const userAgentSummary = summarizeUserAgent(socket.handshake.headers['user-agent'] || '');
+    socket.data = {
+        deviceToken: null,
+        deviceId: null,
+        isAdmin: false,
+        adminSessionToken: null
+    };
+
+    // Send initial host metadata so pairing screen shows PC name & status immediately
+    const initialCfg = loadConfig();
+    socket.emit('host_info', {
+        pcName: initialCfg.pcName,
+        pairingEnabled: initialCfg.pairingEnabled,
+        suggestedDeviceName: userAgentSummary
+    });
+
+    function requireAdmin(ack) {
+        const cfg = loadConfig();
+        if (!cfg.adminPasswordHash) {
+            socket.data.isAdmin = true;
+            return true;
+        }
+        if (isValidAdminSession(socket.data.adminSessionToken)) {
+            socket.data.isAdmin = true;
+            return true;
+        }
+        socket.data.isAdmin = false;
+        socket.emit('admin_auth_required', { message: 'Admin password required' });
+        if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+        return false;
+    }
+
+    function getAuthDevice() {
+        const token = socket.data.deviceToken;
+        if (!token) return null;
+        const devices = loadPairedDevices();
+        if (!Object.prototype.hasOwnProperty.call(devices, token)) {
+            socket.data.deviceToken = null;
+            socket.data.deviceId = null;
+            return null;
+        }
+        return { token, info: devices[token], devices };
+    }
+
+    function touchDeviceLastSeen(token) {
+        const devices = loadPairedDevices();
+        if (Object.prototype.hasOwnProperty.call(devices, token)) {
+            devices[token].lastSeen = new Date().toISOString();
+            savePairedDevices(devices);
+        }
+    }
+
+    // =========================================================
+    // ADMIN EVENTS
+    // =========================================================
+    socket.on('admin_connect', async (sessionToken) => {
+        const cfg = loadConfig();
+        if (cfg.adminPasswordHash) {
+            if (isValidAdminSession(sessionToken)) {
+                socket.data.adminSessionToken = sessionToken;
+                socket.data.isAdmin = true;
+                socket.emit('admin_auth_ok', { sessionToken });
+                socket.emit('admin_data_update', await buildAdminPayload());
+            } else {
+                socket.data.isAdmin = false;
+                socket.emit('admin_auth_required', { message: '' });
+            }
+            return;
+        }
+        socket.data.isAdmin = true;
+        socket.emit('admin_auth_ok', { sessionToken: null });
+        socket.emit('admin_data_update', await buildAdminPayload());
+    });
+
+    socket.on('admin_login', async (password) => {
+        const cfg = loadConfig();
+        if (!cfg.adminPasswordHash) {
+            socket.data.isAdmin = true;
+            socket.emit('admin_auth_ok', { sessionToken: null });
+            socket.emit('admin_data_update', await buildAdminPayload());
+            return;
+        }
+        if (!verifyPassword(String(password || ''), cfg.adminPasswordHash)) {
+            addActivity('Admin login', 'warning', `Failed admin password attempt (${clientIp})`);
+            socket.emit('admin_auth_required', { message: 'Incorrect password. Try again.' });
+            return;
+        }
+        const sessionToken = createAdminSession();
+        socket.data.adminSessionToken = sessionToken;
+        socket.data.isAdmin = true;
+        addActivity('Admin', 'auth', 'Admin dashboard unlocked');
+        socket.emit('admin_auth_ok', { sessionToken });
+        socket.emit('admin_data_update', await buildAdminPayload());
+    });
+
+    socket.on('admin_logout', () => {
+        if (socket.data.adminSessionToken) {
+            adminSessions.delete(socket.data.adminSessionToken);
+        }
+        socket.data.adminSessionToken = null;
+        socket.data.isAdmin = false;
+        const cfg = loadConfig();
+        if (cfg.adminPasswordHash) {
+            socket.emit('admin_auth_required', { message: 'Signed out.' });
+        }
+    });
+
+    socket.on('admin_get_data', async () => {
+        if (!requireAdmin()) return;
+        socket.emit('admin_data_update', await buildAdminPayload());
+    });
+
+    socket.on('admin_regenerate_code', async () => {
+        if (!requireAdmin()) return;
+        pairingCode = generatePairingCode();
+        addActivity('Admin', 'pair', 'Generated a new 6-digit pairing code');
+        await emitAdminUpdate();
+    });
+
+    socket.on('admin_update_settings', async (patch) => {
+        if (!requireAdmin()) return;
+        if (!patch || typeof patch !== 'object') return;
+        const cfg = loadConfig();
+        let changedSummary = [];
+
+        if (typeof patch.pcName === 'string' && patch.pcName.trim()) {
+            cfg.pcName = patch.pcName.trim().slice(0, 48);
+            changedSummary.push(`PC name → "${cfg.pcName}"`);
+        }
+        if (VALID_ROLES.has(patch.defaultRole)) {
+            cfg.defaultRole = patch.defaultRole;
+            changedSummary.push(`Default role → ${cfg.defaultRole}`);
+        }
+        if (typeof patch.pairingEnabled === 'boolean') {
+            cfg.pairingEnabled = patch.pairingEnabled;
+            changedSummary.push(patch.pairingEnabled ? 'Pairing enabled' : 'Pairing paused');
+        }
+        if (typeof patch.rotateCodeOnPair === 'boolean') {
+            cfg.rotateCodeOnPair = patch.rotateCodeOnPair;
+            changedSummary.push(`Auto-rotate code → ${cfg.rotateCodeOnPair ? 'ON' : 'OFF'}`);
+        }
+        if (typeof patch.embedCodeInQr === 'boolean') {
+            cfg.embedCodeInQr = patch.embedCodeInQr;
+        }
+        if (patch.selectedIp === null || typeof patch.selectedIp === 'string') {
+            cfg.selectedIp = patch.selectedIp || null;
+        }
+
+        saveConfig(cfg);
+        if (changedSummary.length > 0) {
+            addActivity('Admin', 'settings', changedSummary.join(', '));
+        }
+
+        // Push updated PC name / pairing state to all connected sockets
+        io.emit('host_info', {
+            pcName: cfg.pcName,
+            pairingEnabled: cfg.pairingEnabled
+        });
+        for (const deviceId of activeDeviceSockets.keys()) {
+            notifyDeviceUpdate(deviceId);
+        }
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: 'Settings saved' });
+    });
+
+    socket.on('admin_set_password', async (payload) => {
+        if (!requireAdmin()) return;
+        const newPassword = typeof payload?.newPassword === 'string' ? payload.newPassword : '';
+        const remove = Boolean(payload?.remove);
+        const cfg = loadConfig();
+
+        if (remove) {
+            cfg.adminPasswordHash = null;
+            adminSessions.clear();
+            saveConfig(cfg);
+            addActivity('Admin', 'security', 'Admin dashboard password removed');
+            socket.emit('admin_toast', { success: true, message: 'Admin password removed' });
+            await emitAdminUpdate();
+            return;
+        }
+
+        if (newPassword.length < 4) {
+            socket.emit('admin_toast', { success: false, message: 'Password must be at least 4 characters' });
+            return;
+        }
+
+        cfg.adminPasswordHash = hashPassword(newPassword);
+        adminSessions.clear();
+        const sessionToken = createAdminSession();
+        socket.data.adminSessionToken = sessionToken;
+        socket.data.isAdmin = true;
+        saveConfig(cfg);
+        addActivity('Admin', 'security', 'Admin dashboard password updated');
+        socket.emit('admin_auth_ok', { sessionToken });
+        socket.emit('admin_toast', { success: true, message: 'Admin password updated' });
+        await emitAdminUpdate();
+    });
+
+    socket.on('admin_update_device', async (payload) => {
+        if (!requireAdmin()) return;
+        const deviceId = typeof payload?.id === 'string' ? payload.id : '';
+        const devices = loadPairedDevices();
+        const found = findDeviceById(devices, deviceId);
+        if (!found) {
+            socket.emit('admin_toast', { success: false, message: 'Device not found' });
+            return;
+        }
+
+        const { info } = found;
+        if (typeof payload.name === 'string' && payload.name.trim()) {
+            info.name = payload.name.trim().slice(0, 40);
+        }
+        if (VALID_ROLES.has(payload.role)) {
+            info.role = payload.role;
+            info.permissions = normalizePermissions(payload.role, payload.permissions || ROLE_PRESETS[payload.role]);
+        } else if (payload.permissions && typeof payload.permissions === 'object') {
+            info.permissions = normalizePermissions(info.role, { ...info.permissions, ...payload.permissions });
+        }
+
+        savePairedDevices(devices);
+        addActivity('Admin', 'device', `Updated "${info.name}" (${info.role})`);
+        notifyDeviceUpdate(info.id);
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: `Updated ${info.name}` });
+    });
+
+    socket.on('admin_unpair_device', async (deviceId) => {
+        if (!requireAdmin()) return;
+        if (typeof deviceId !== 'string') return;
+        const devices = loadPairedDevices();
+        const found = findDeviceById(devices, deviceId);
+        if (!found) return;
+        const removedName = found.info.name;
+        delete devices[found.token];
+        savePairedDevices(devices);
+        revokeDeviceSockets(deviceId, 'This device was unpaired by the PC owner.');
+        addActivity('Admin', 'pair', `Unpaired "${removedName}"`);
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: `Unpaired ${removedName}` });
+    });
+
+    socket.on('admin_unpair_all', async () => {
+        if (!requireAdmin()) return;
+        const devices = loadPairedDevices();
+        const ids = Object.values(devices).map((d) => d.id);
+        savePairedDevices({});
+        ids.forEach((id) => revokeDeviceSockets(id, 'All devices were unpaired by the PC owner.'));
+        addActivity('Admin', 'pair', `Unpaired all devices (${ids.length})`);
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: 'All devices unpaired' });
+    });
+
+    socket.on('admin_save_shared_workspaces', async (newWorkspaces) => {
+        if (!requireAdmin()) return;
+        const clean = sanitizeWorkspaces(newWorkspaces);
+        if (!clean) {
+            socket.emit('admin_toast', { success: false, message: 'Invalid workspaces data' });
+            return;
+        }
+        const cfg = loadConfig();
+        cfg.sharedWorkspaces = clean;
+        saveConfig(cfg);
+        addActivity('Admin', 'workspace', `Updated shared workspaces (${Object.keys(clean).length})`);
+        broadcastSharedWorkspaces();
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: 'Shared workspaces saved & synced!' });
+    });
+
+    socket.on('admin_clear_log', async () => {
+        if (!requireAdmin()) return;
+        const cfg = loadConfig();
+        cfg.activityLog = [];
+        saveConfig(cfg);
+        await emitAdminUpdate();
+    });
+
+    // =========================================================
+    // MOBILE PAIRING EVENTS
+    // =========================================================
+    socket.on('request_pair', async (payload) => {
+        const cfg = loadConfig();
+        if (!cfg.pairingEnabled) {
+            socket.emit('pair_failed', { message: 'Pairing is currently paused on the PC.' });
+            return;
+        }
+
+        // Brute-force cooldown check
+        const attempt = pairAttemptsByIp.get(clientIp) || { count: 0, lockedUntil: 0 };
+        if (attempt.lockedUntil > Date.now()) {
+            const retryAfterSeconds = Math.ceil((attempt.lockedUntil - Date.now()) / 1000);
+            socket.emit('pair_failed', {
+                message: `Too many attempts. Try again in ${retryAfterSeconds}s.`,
+                retryAfterSeconds
+            });
+            return;
+        }
+
+        const rawCode = typeof payload === 'string' ? payload : payload?.code;
+        const rawName = typeof payload === 'object' && typeof payload?.deviceName === 'string'
+            ? payload.deviceName.trim()
+            : '';
+        const cleanCode = String(rawCode || '').replace(/\D/g, '').trim();
+
+        if (cleanCode.length !== 6 || !safeEqualString(cleanCode, pairingCode)) {
+            attempt.count += 1;
+            if (attempt.count >= MAX_PAIR_ATTEMPTS) {
+                attempt.lockedUntil = Date.now() + PAIR_LOCKOUT_MS;
+                attempt.count = 0;
+                addActivity(userAgentSummary, 'warning', `Pairing locked for 60s after repeated failures (${clientIp})`);
+                pairAttemptsByIp.set(clientIp, attempt);
+                socket.emit('pair_failed', {
+                    message: 'Too many invalid attempts. Wait 60 seconds and try again.',
+                    retryAfterSeconds: 60
+                });
+                await emitAdminUpdate();
+                return;
+            }
+            pairAttemptsByIp.set(clientIp, attempt);
+            const remaining = MAX_PAIR_ATTEMPTS - attempt.count;
+            socket.emit('pair_failed', {
+                message: `Invalid code. ${remaining} attempt${remaining === 1 ? '' : 's'} left.`
+            });
+            return;
+        }
+
+        // Pairing succeeded — reset rate limit
+        pairAttemptsByIp.delete(clientIp);
+
+        const role = VALID_ROLES.has(cfg.defaultRole) ? cfg.defaultRole : 'member';
+        const token = generateDeviceToken();
+        const deviceId = generateDeviceId();
+        const deviceName = (rawName || userAgentSummary || 'Mobile Device').slice(0, 40);
+        const now = new Date().toISOString();
+
+        const devices = loadPairedDevices();
+        devices[token] = {
+            id: deviceId,
+            name: deviceName,
+            userAgent: userAgentSummary,
+            role,
+            permissions: { ...ROLE_PRESETS[role] },
+            connectedAt: now,
+            lastSeen: now,
+            workspaces: {}
+        };
+        savePairedDevices(devices);
+
+        socket.data.deviceToken = token;
+        socket.data.deviceId = deviceId;
+        markSocketOnline(deviceId, socket.id);
+
+        if (cfg.rotateCodeOnPair) {
+            pairingCode = generatePairingCode();
+        }
+
+        addActivity(deviceName, 'pair', `Paired as ${role}`);
+        await emitAdminUpdate();
+
+        socket.emit('pair_success', {
+            token,
+            ...buildDeviceStatePayload(devices[token], loadConfig())
+        });
+    });
+
+    socket.on('verify_token', async (token) => {
+        if (typeof token !== 'string' || !token) {
+            socket.emit('verify_failed');
+            return;
+        }
+        const devices = loadPairedDevices();
+        if (!Object.prototype.hasOwnProperty.call(devices, token)) {
+            socket.data.deviceToken = null;
+            socket.data.deviceId = null;
+            socket.emit('verify_failed');
+            return;
+        }
+        const info = devices[token];
+        info.lastSeen = new Date().toISOString();
+        info.userAgent = userAgentSummary;
+        savePairedDevices(devices);
+
+        if (socket.data.deviceId && socket.data.deviceId !== info.id) {
+            markSocketOffline(socket.data.deviceId, socket.id);
+        }
+        socket.data.deviceToken = token;
+        socket.data.deviceId = info.id;
+        markSocketOnline(info.id, socket.id);
+
+        const cfg = loadConfig();
+        socket.emit('verify_success', buildDeviceStatePayload(info, cfg));
+        await emitAdminUpdate();
+    });
+
+    socket.on('rename_self', async (newName) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+        const cleaned = typeof newName === 'string' ? newName.trim().slice(0, 40) : '';
+        if (!cleaned) {
+            socket.emit('command_status', { success: false, message: 'Device name cannot be empty' });
+            return;
+        }
+        const oldName = auth.info.name;
+        auth.info.name = cleaned;
+        auth.info.lastSeen = new Date().toISOString();
+        savePairedDevices(auth.devices);
+        addActivity(cleaned, 'device', `Renamed from "${oldName}"`);
+        notifyDeviceUpdate(auth.info.id);
+        await emitAdminUpdate();
+        socket.emit('command_status', { success: true, message: `Renamed to ${cleaned}` });
+    });
+
+    socket.on('unpair_self', async () => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('device_unpaired', { reason: 'Device unlinked.' });
+            return;
+        }
+        const { token, info, devices } = auth;
+        delete devices[token];
+        savePairedDevices(devices);
+        markSocketOffline(info.id, socket.id);
+        socket.data.deviceToken = null;
+        socket.data.deviceId = null;
+        addActivity(info.name, 'pair', 'Unlinked from mobile device');
+        await emitAdminUpdate();
+        socket.emit('device_unpaired', { reason: 'Device unlinked.' });
+    });
+
+    // =========================================================
+    // AUTHENTICATED MOBILE CONTROLS (RBAC ENFORCED)
+    // =========================================================
+    socket.on('power_action', async (action) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+        const now = Date.now();
+        if (now - (socketLastPower.get(socket.id) || 0) < POWER_COOLDOWN_MS) {
+            socket.emit('command_status', { success: false, message: 'Please wait a moment before sending another power command.' });
+            return;
+        }
+        if (typeof action !== 'string') return;
+        const normalizedAction = action === 'shut_down' ? 'shutdown' : action;
+        const perms = auth.info.permissions;
+
+        if ((normalizedAction === 'sleep' || normalizedAction === 'lock') && !perms.canLockSleep) {
+            addActivity(auth.info.name, 'denied', `Blocked "${normalizedAction}" (permission denied)`);
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: false, message: 'Your role does not have permission for Lock/Sleep.' });
+            return;
+        }
+        if ((normalizedAction === 'shutdown' || normalizedAction === 'restart') && !perms.canShutdown) {
+            addActivity(auth.info.name, 'denied', `Blocked "${normalizedAction}" (permission denied)`);
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: false, message: 'Your role does not have permission for Shut Down/Restart.' });
+            return;
+        }
+
+        socketLastPower.set(socket.id, now);
+        touchDeviceLastSeen(auth.token);
+
+        switch (normalizedAction) {
+            case 'sleep':
+                runWindowsCommand('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], 'sleep');
+                break;
+            case 'shutdown':
+                runWindowsCommand('shutdown', ['/s', '/t', '0'], 'shutdown');
+                break;
+            case 'restart':
+                runWindowsCommand('shutdown', ['/r', '/t', '0'], 'restart');
+                break;
+            case 'lock':
+                runWindowsCommand('rundll32.exe', ['user32.dll,LockWorkStation'], 'lock');
+                break;
+            default:
+                socket.emit('command_status', { success: false, message: 'Unknown power action' });
+                return;
+        }
+
+        addActivity(auth.info.name, 'power', `Triggered ${normalizedAction}${IS_WINDOWS ? '' : ' (simulated)'}`);
+        await emitAdminUpdate();
+        socket.emit('command_status', {
+            success: true,
+            message: IS_WINDOWS ? `Executed ${normalizedAction}` : `Simulated ${normalizedAction} (non-Windows preview)`
+        });
+    });
+
+    socket.on('launch_workspace', async (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+        const now = Date.now();
+        if (now - (socketLastLaunch.get(socket.id) || 0) < LAUNCH_COOLDOWN_MS) {
+            socket.emit('command_status', { success: false, message: 'Launching too fast — please wait a second.' });
+            return;
+        }
+
+        const scope = typeof payload === 'object' && payload?.scope === 'shared' ? 'shared' : 'personal';
+        const workspaceName = typeof payload === 'string' ? payload : payload?.name;
+        if (typeof workspaceName !== 'string' || !workspaceName) {
+            socket.emit('command_status', { success: false, message: 'Invalid workspace name' });
+            return;
+        }
+
+        const cfg = loadConfig();
+        let source = null;
+        if (scope === 'shared') {
+            if (!auth.info.permissions.canViewShared) {
+                socket.emit('command_status', { success: false, message: 'Shared workspaces are disabled for your role.' });
+                return;
+            }
+            source = cfg.sharedWorkspaces;
+        } else {
+            // Backward compatibility: if string-only emit couldn't find personal, fall back to shared
+            source = Object.prototype.hasOwnProperty.call(auth.info.workspaces, workspaceName)
+                ? auth.info.workspaces
+                : (auth.info.permissions.canViewShared ? cfg.sharedWorkspaces : {});
+        }
+
+        const items = Object.prototype.hasOwnProperty.call(source, workspaceName) ? source[workspaceName] : null;
+        if (!items || !Array.isArray(items)) {
+            socket.emit('command_status', { success: false, message: 'Workspace not found' });
+            return;
+        }
+
+        socketLastLaunch.set(socket.id, now);
+        touchDeviceLastSeen(auth.token);
+
+        const validItems = items.filter(isSafeLaunchTarget);
+        validItems.forEach((item, index) => {
+            setTimeout(() => {
+                runWindowsCommand('cmd.exe', ['/c', 'start', '', item.trim()], `launch ${item.trim()}`);
+            }, 800 * index);
+        });
+
+        addActivity(auth.info.name, 'workspace', `Launched ${scope} workspace "${workspaceName}" (${validItems.length} item${validItems.length === 1 ? '' : 's'})`);
+        await emitAdminUpdate();
+        socket.emit('command_status', {
+            success: true,
+            message: IS_WINDOWS ? `Launching ${workspaceName}…` : `Simulated launch of ${workspaceName} (${validItems.length} items)`
+        });
+    });
+
+    socket.on('save_workspaces', async (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+
+        const scope = payload && payload.scope === 'shared' ? 'shared' : 'personal';
+        const rawWorkspaces = payload && payload.workspaces && typeof payload.workspaces === 'object'
+            ? payload.workspaces
+            : payload;
+
+        const clean = sanitizeWorkspaces(rawWorkspaces);
+        if (!clean) {
+            socket.emit('command_status', { success: false, message: 'Invalid workspaces data' });
+            return;
+        }
+
+        if (scope === 'shared') {
+            if (!auth.info.permissions.canEditSharedWorkspaces) {
+                addActivity(auth.info.name, 'denied', 'Blocked editing shared workspaces (permission denied)');
+                await emitAdminUpdate();
+                socket.emit('command_status', { success: false, message: 'Your role cannot edit shared workspaces.' });
+                return;
+            }
+            const cfg = loadConfig();
+            cfg.sharedWorkspaces = clean;
+            saveConfig(cfg);
+            addActivity(auth.info.name, 'workspace', `Saved shared workspaces (${Object.keys(clean).length})`);
+            broadcastSharedWorkspaces();
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: true, scope: 'shared', message: 'Shared workspaces saved!' });
+            return;
+        }
+
+        if (!auth.info.permissions.canEditOwnWorkspaces) {
+            addActivity(auth.info.name, 'denied', 'Blocked editing personal workspaces (permission denied)');
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: false, message: 'Your role cannot edit personal workspaces.' });
+            return;
+        }
+
+        auth.info.workspaces = clean;
+        auth.info.lastSeen = new Date().toISOString();
+        savePairedDevices(auth.devices);
+        addActivity(auth.info.name, 'workspace', `Saved personal workspaces (${Object.keys(clean).length})`);
+        notifyDeviceUpdate(auth.info.id);
+        await emitAdminUpdate();
+        socket.emit('command_status', { success: true, scope: 'personal', message: 'Personal workspaces saved!' });
+    });
+
+    socket.on('disconnect', async () => {
+        socketLastLaunch.delete(socket.id);
+        socketLastPower.delete(socket.id);
+        if (socket.data.deviceId) {
+            markSocketOffline(socket.data.deviceId, socket.id);
+            await emitAdminUpdate();
+        }
+    });
+});
+
+// Clean up expired admin sessions & stale rate limits hourly
+setInterval(() => {
+    const now = Date.now();
+    for (const [tok, exp] of adminSessions.entries()) {
+        if (now > exp) adminSessions.delete(tok);
+    }
+    for (const [ip, rec] of pairAttemptsByIp.entries()) {
+        if (rec.lockedUntil && now > rec.lockedUntil + PAIR_LOCKOUT_MS) {
+            pairAttemptsByIp.delete(ip);
+        }
+    }
+}, 60 * 60 * 1000).unref();
+
 server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Companion server running on port ${PORT}`);
+    const cfg = loadConfig();
+    console.log(`PC Command Center v${APP_VERSION}`);
+    console.log(`  PC Name:      ${cfg.pcName}`);
+    console.log(`  Mobile URL:   http://${getActiveIp(cfg)}:${PORT}`);
+    console.log(`  Admin Panel:  http://localhost:${PORT}/admin`);
+    console.log(`  Pairing Code: ${pairingCode}`);
 });

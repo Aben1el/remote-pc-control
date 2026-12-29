@@ -1,16 +1,32 @@
 {
-  "name": "remote-pc-control",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "pc-command-center",
+  "version": "2.0.0",
+  "description": "Multi-user local network remote PC control system with role-based permissions, shared workspaces, and offline QR pairing.",
+  "main": "server/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "node server/index.js",
+    "start": "node server/index.js",
+    "build": "node --check server/index.js && node --check public/app.js && node --check public/admin.js",
+    "pkg:win": "pkg server/index.js --targets node18-win-x64 --out-path dist",
+    "test": "echo \"No automated tests specified\" && exit 0"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": [
+    "remote-control",
+    "windows",
+    "socket.io",
+    "local-network",
+    "multi-user"
+  ],
+  "license": "MIT",
   "dependencies": {
     "express": "^5.3.0",
+    "qrcode": "^1.5.4",
     "socket.io": "^4.8.4"
+  },
+  "pkg": {
+    "assets": [
+      "public/**/*",
+      "node_modules/qrcode/**/*"
+    ]
   }
 }

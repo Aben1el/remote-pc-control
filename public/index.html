@@ -2,83 +2,209 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Command Center</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>PC Command Center</title>
     <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#050507">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=7">
 </head>
-<body>
+<body class="mobile-body">
     <div class="background-glow"></div>
-    
+
     <div class="app-container">
-        <header class="glass-panel header-panel">
-            <div class="header-content">
-                <div>
-                    <h1 class="app-title">Command Center</h1>
-                    <p class="app-subtitle">Local Network Control</p>
-                </div>
-                <div id="status-indicator" class="status offline">
-                    <span class="status-dot"></span>
-                    <span id="status-text">Connecting</span>
-                </div>
-            </div>
-        </header>
+        <!-- PAIRING SCREEN -->
+        <section id="pairing-screen" class="glass-panel lock-panel">
+            <div class="lock-icon" aria-hidden="true">⌘</div>
+            <h1 id="pair-title" class="lock-title">Link to PC</h1>
+            <p id="pair-subtitle" class="lock-subtitle">Enter the 6-digit code shown on the PC Admin Dashboard.</p>
 
-        <main class="controls-grid">
-            <!-- Power Controls -->
-            <div class="glass-panel control-section">
-                <div class="section-header">
-                    <h2>Power</h2>
-                    <span class="section-icon">⏻</span>
-                </div>
-                <div class="button-grid power-grid">
-                    <button class="btn btn-wake" disabled>Wake</button>
-                    <button class="btn btn-sleep" disabled>Sleep</button>
-                    <button class="btn btn-shutdown" disabled>Shut Down</button>
-                    <button class="btn btn-restart" disabled>Restart</button>
-                    <button class="btn btn-lock" disabled>Lock</button>
-                </div>
+            <div class="field-group">
+                <label class="field-label" for="device-name-input">Device Name</label>
+                <input
+                    type="text"
+                    id="device-name-input"
+                    class="text-input"
+                    maxlength="40"
+                    placeholder="e.g., Alex's Phone"
+                    autocomplete="off"
+                >
             </div>
 
-            <!-- Workspaces -->
-            <div class="glass-panel control-section">
-                <div class="section-header">
-                    <h2>Workspaces</h2>
-                    <button class="btn-edit" id="edit-btn" disabled>Manage</button>
-                </div>
-                <div id="workspace-buttons" class="button-grid workspace-grid">
-                    <!-- Buttons injected by JS -->
-                </div>
+            <div class="field-group">
+                <label class="field-label" for="pair-code-input">6-Digit Pairing Code</label>
+                <input
+                    type="text"
+                    id="pair-code-input"
+                    class="pin-input"
+                    maxlength="6"
+                    placeholder="000000"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    autocomplete="one-time-code"
+                    enterkeyhint="go"
+                >
             </div>
-        </main>
+
+            <button id="pair-btn" class="btn btn-save pair-submit-btn" type="button">Connect</button>
+
+            <div class="conn-row">
+                <div id="conn-status" class="conn-status connecting">
+                    <span class="conn-dot"></span>
+                    <span id="conn-status-text">Connecting to PC…</span>
+                </div>
+                <button type="button" id="retry-conn-btn" class="btn-retry hidden">Retry</button>
+            </div>
+
+            <p id="pairing-paused-note" class="notice-banner hidden">
+                Pairing is currently paused by the PC owner.
+            </p>
+            <p id="pair-error" class="pin-error" role="alert">Invalid code. Try again.</p>
+
+            <button type="button" id="switch-server-pair-btn" class="btn-text-link hidden">Switch PC address</button>
+        </section>
+
+        <!-- MAIN DASHBOARD -->
+        <div id="main-dashboard" class="dashboard-view hidden">
+            <header class="glass-panel header-panel">
+                <div class="header-content">
+                    <div class="header-identity">
+                        <h1 id="pc-name-title" class="app-title">Command Center</h1>
+                        <div class="device-meta-row">
+                            <span id="device-name-label" class="app-subtitle">My Device</span>
+                            <span id="device-role-label" class="role-badge">Member</span>
+                        </div>
+                    </div>
+                    <button type="button" id="status-indicator" class="status offline" title="Tap to reconnect">
+                        <span class="status-dot"></span>
+                        <span id="status-text">Connecting</span>
+                    </button>
+                </div>
+            </header>
+
+            <div id="offline-banner" class="offline-banner hidden">
+                <span>Offline — reconnecting to PC…</span>
+                <button type="button" id="banner-reconnect-btn" class="btn-retry">Retry</button>
+            </div>
+
+            <main class="controls-grid">
+                <section class="glass-panel control-section">
+                    <div class="section-header">
+                        <h2>Power</h2>
+                        <span id="power-hint" class="section-hint"></span>
+                    </div>
+                    <div class="button-grid power-grid">
+                        <button type="button" class="btn btn-power btn-sleep" data-action="sleep" data-label="Sleep" data-perm="canLockSleep">
+                            <span class="btn-glyph" aria-hidden="true">☾</span>
+                            <span class="btn-label">Sleep</span>
+                        </button>
+                        <button type="button" class="btn btn-power btn-lock" data-action="lock" data-label="Lock" data-perm="canLockSleep">
+                            <span class="btn-glyph" aria-hidden="true">🔒</span>
+                            <span class="btn-label">Lock</span>
+                        </button>
+                        <button type="button" class="btn btn-power btn-restart" data-action="restart" data-label="Restart" data-perm="canShutdown">
+                            <span class="btn-glyph" aria-hidden="true">↻</span>
+                            <span class="btn-label">Restart</span>
+                        </button>
+                        <button type="button" class="btn btn-power btn-shutdown btn-danger-outline" data-action="shutdown" data-label="Shut Down" data-perm="canShutdown">
+                            <span class="btn-glyph" aria-hidden="true">⏻</span>
+                            <span class="btn-label">Shut Down</span>
+                        </button>
+                    </div>
+                </section>
+
+                <section class="glass-panel control-section">
+                    <div class="section-header">
+                        <h2>Workspaces</h2>
+                        <button type="button" class="btn-edit" id="edit-btn">Manage</button>
+                    </div>
+
+                    <div class="segmented-control" role="tablist" aria-label="Workspace scope">
+                        <button type="button" id="tab-shared" class="segment-btn active" role="tab" aria-selected="true">Shared</button>
+                        <button type="button" id="tab-personal" class="segment-btn" role="tab" aria-selected="false">Mine</button>
+                    </div>
+
+                    <div id="workspace-buttons" class="button-grid workspace-grid"></div>
+                </section>
+
+                <div class="dashboard-footer">
+                    <button type="button" id="rename-btn" class="btn-text-link">Rename device</button>
+                    <span class="footer-sep">·</span>
+                    <button type="button" id="switch-server-btn" class="btn-text-link hidden">Switch PC</button>
+                    <span id="switch-server-sep" class="footer-sep hidden">·</span>
+                    <button type="button" id="unlink-btn" class="btn-unlink">Unlink</button>
+                </div>
+            </main>
+        </div>
+
+        <!-- Toast feedback banner -->
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <!-- Visual Editor Modal -->
+    <!-- Workspace Editor Modal -->
     <div id="editor-modal" class="modal hidden">
         <div class="modal-content glass-panel">
             <div class="modal-header">
-                <h3>Manage Workspaces</h3>
-                <button class="btn-close" id="close-modal">&times;</button>
+                <h3 id="editor-title">Manage Workspaces</h3>
+                <button type="button" class="btn-close" id="close-modal" aria-label="Close">&times;</button>
             </div>
-            
+            <p id="editor-scope-note" class="modal-note"></p>
             <div id="workspace-editor-container"></div>
-
-            <button class="btn btn-add-workspace" id="add-workspace-btn">
-                + New Workspace
-            </button>
-
+            <button type="button" class="btn btn-add-workspace" id="add-workspace-btn">+ New Workspace</button>
             <div class="modal-actions">
-                <button class="btn btn-save" id="save-workspaces">Save Changes</button>
-                <button class="btn btn-cancel" id="cancel-edit">Cancel</button>
+                <button type="button" class="btn btn-save" id="save-workspaces">Save Changes</button>
+                <button type="button" class="btn btn-cancel" id="cancel-edit">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- App Picker Modal -->
+    <div id="app-picker-modal" class="modal hidden">
+        <div class="modal-content glass-panel">
+            <div class="modal-header">
+                <h3>Quick Pick App or Site</h3>
+                <button type="button" class="btn-close" id="close-app-picker" aria-label="Close">&times;</button>
+            </div>
+            <input type="text" id="app-picker-search" class="text-input search-input" placeholder="Search apps or websites…">
+            <div id="app-chips-container" class="app-chip-grid"></div>
+        </div>
+    </div>
+
+    <!-- Rename Device Modal -->
+    <div id="rename-modal" class="modal hidden">
+        <div class="modal-content glass-panel confirm-modal-content">
+            <div class="modal-header">
+                <h3>Rename Device</h3>
+                <button type="button" class="btn-close" id="rename-close" aria-label="Close">&times;</button>
+            </div>
+            <input type="text" id="rename-input" class="text-input" maxlength="40" placeholder="Enter device name">
+            <div class="modal-actions">
+                <button type="button" class="btn btn-save" id="rename-save">Save Name</button>
+                <button type="button" class="btn btn-cancel" id="rename-cancel">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Confirm Action Modal -->
+    <div id="confirm-modal" class="modal hidden">
+        <div class="modal-content glass-panel confirm-modal-content">
+            <div class="modal-header">
+                <h3 id="confirm-title">Confirm Action</h3>
+                <button type="button" class="btn-close" id="confirm-close" aria-label="Close">&times;</button>
+            </div>
+            <p id="confirm-message" class="confirm-message"></p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger" id="confirm-ok">Confirm</button>
+                <button type="button" class="btn btn-cancel" id="confirm-cancel">Cancel</button>
             </div>
         </div>
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app.js"></script>
+    <script src="app.js?v=7"></script>
 </body>
 </html>

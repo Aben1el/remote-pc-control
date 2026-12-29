@@ -1,22 +1,19 @@
 {
   "WORK": [
-    "https://github.com/dashboard",
-    "https://chat.qwen.ai",
-    "https://open.spotify.com"
+    "https://github.com",
+    "https://mail.google.com",
+    "https://calendar.google.com"
+  ],
+  "MEDIA": [
+    "https://open.spotify.com",
+    "https://www.youtube.com"
   ],
   "GAMING": [
-    "fastclient",
-    "discord",
-    "https://open.spotify.com"
+    "steam",
+    "discord"
   ],
-  "TRADE": [
-    "https://www.tradingview.com",
-    "https://kick.com/tjr",
-    "https://open.spotify.com"
-  ],
-  "CHILL": [
-    "https://www.lookmovie2.to/",
-    "telegram",
-    "https://www.youtube.com/"
+  "FOCUS": [
+    "notepad",
+    "wt"
   ]
 }

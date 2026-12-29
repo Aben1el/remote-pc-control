@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PC Command Center - Admin</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=4">
+    <style>
+        .admin-container { max-width: 800px; margin: 0 auto; }
+        .top-section { display: flex; gap: 20px; align-items: stretch; margin-bottom: 20px; }
+        .code-box { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+        .qr-box { width: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(255,255,255,0.05); border: 1px solid var(--glass-border); border-radius: var(--radius-md); padding: 15px; }
+        .qr-box img { width: 160px; height: 160px; border-radius: 8px; background: white; padding: 5px; }
+        .qr-box p { font-size: 0.75rem; color: var(--text-muted); margin-top: 10px; text-align: center; }
+        .code-display { font-size: 3rem; font-weight: 700; letter-spacing: 8px; text-align: center; margin: 10px 0; color: var(--text-primary); }
+        .device-list { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
+        .device-item { display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.03); border: 1px solid var(--glass-border); padding: 16px; border-radius: var(--radius-md); }
+        .device-info { display: flex; flex-direction: column; gap: 4px; }
+        .device-token { font-family: monospace; font-size: 0.85rem; color: var(--text-muted); }
+        .device-date { font-size: 0.75rem; color: var(--text-secondary); }
+        .btn-unpair { background: rgba(255, 100, 100, 0.15); border: 1px solid rgba(255, 100, 100, 0.3); color: #ff6464; padding: 8px 16px; border-radius: var(--radius-sm); cursor: pointer; font-size: 0.8rem; }
+        .btn-regen { width: 100%; margin-top: 20px; background: rgba(255,255,255,0.05); border: 1px dashed var(--glass-border); }
+    </style>
+</head>
+<body>
+    <div class="background-glow"></div>
+    <div class="app-container admin-container">
+        <header class="glass-panel header-panel">
+            <div class="header-content">
+                <div><h1 class="app-title">PC Command Center</h1><p class="app-subtitle">Admin Dashboard</p></div>
+                <div id="status-indicator" class="status online"><span class="status-dot"></span><span id="status-text">System Active</span></div>
+            </div>
+        </header>
+        <div class="top-section">
+            <div class="glass-panel control-section code-box">
+                <div class="section-header"><h2>Pairing Code</h2></div>
+                <div id="pairing-code-display" class="code-display">__CODE__</div>
+                <button id="btn-regen-code" class="btn btn-regen">Generate New Code</button>
+               
+            </div>
+            <div class="qr-box">
+                <img id="qr-image" src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=http://__IP__:3000" alt="QR Code">
+                <p>Scan to connect<br>your phone</p>
+            </div>
+        </div>
+        <div class="glass-panel control-section">
+            <div class="section-header"><h2>Connected Devices</h2></div>
+            <div id="device-list-container" class="device-list"><p style="color: var(--text-muted); text-align: center; padding: 20px;">No devices paired yet.</p></div>
+        </div>
+    </div>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="admin.js?v=4"></script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Command Center</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=3">
+</head>
+<body>
+    <div class="background-glow"></div>
+    
+    <div class="app-container">
+        <!-- PAIRING SCREEN (Shows if not connected) -->
+        <div id="pairing-screen" class="glass-panel lock-panel">
+            <div class="lock-icon">🔗</div>
+            <h3>Link to PC</h3>
+            <p class="lock-subtitle">Enter the 6-digit code shown on your PC.</p>
+            <input type="text" id="pair-code-input" class="pin-input" maxlength="6" placeholder="000000" inputmode="numeric">
+            <button id="pair-btn" class="btn btn-save" style="margin-top: 16px; width: 100%;">Connect</button>
+            <p id="conn-status" style="font-size: 0.75rem; color: #888; margin-top: 8px;">Status: starting…</p>
+            <p id="pair-error" class="pin-error">Invalid Code. Try again.</p>
+        </div>
+
+        <!-- MAIN DASHBOARD (Hidden until paired) -->
+        <div id="main-dashboard" style="display: none;">
+            <header class="glass-panel header-panel">
+                <div class="header-content">
+                    <div>
+                        <h1 class="app-title">Command Center</h1>
+                        <p class="app-subtitle">Linked & Secure</p>
+                    </div>
+                    <div id="status-indicator" class="status offline">
+                        <span class="status-dot"></span>
+                        <span id="status-text">Connecting</span>
+                    </div>
+                </div>
+            </header>
+
+            <main class="controls-grid">
+                <div class="glass-panel control-section">
+                    <div class="section-header">
+                        <h2>Power</h2>
+                        <span class="section-icon">⏻</span>
+                    </div>
+                    <div class="button-grid power-grid">
+                        <button class="btn btn-sleep">Sleep</button>
+                        <button class="btn btn-shutdown">Shut Down</button>
+                        <button class="btn btn-restart">Restart</button>
+                        <button class="btn btn-lock">Lock</button>
+                    </div>
+                </div>
+
+                <div class="glass-panel control-section">
+                    <div class="section-header">
+                        <h2>Workspaces</h2>
+                        <button class="btn-edit" id="edit-btn">Manage</button>
+                    </div>
+                    <div id="workspace-buttons" class="button-grid workspace-grid"></div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- Workspace Editor Modal -->
+    <div id="editor-modal" class="modal hidden">
+        <div class="modal-content glass-panel">
+            <div class="modal-header">
+                <h3>Manage Workspaces</h3>
+                <button class="btn-close" id="close-modal">&times;</button>
+            </div>
+            <div id="workspace-editor-container"></div>
+            <button class="btn btn-add-workspace" id="add-workspace-btn">+ New Workspace</button>
+            <div class="modal-actions">
+                <button class="btn btn-save" id="save-workspaces">Save Changes</button>
+                <button class="btn btn-cancel" id="cancel-edit">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- App Picker Modal -->
+    <div id="app-picker-modal" class="modal hidden">
+        <div class="modal-content glass-panel">
+            <div class="modal-header">
+                <h3>Select an App</h3>
+                <button class="btn-close" id="close-app-picker">&times;</button>
+            </div>
+            <div id="app-chips-container" class="app-chip-grid"></div>
+        </div>
+    </div>
+       <script src="/socket.io/socket.io.js"></script>
+    <script src="app.js?v=3"></script>
+    <script>document.body.insertAdjacentHTML('beforeend', '<p id="debug-test" style="color:lime">SOCKET LOADED</p>');</script>
+</body>
+</html>
