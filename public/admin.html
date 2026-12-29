@@ -8,7 +8,7 @@
     <meta name="theme-color" content="#050507">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=7">
+    <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
     <div class="background-glow"></div>
@@ -91,7 +91,7 @@
                             <span id="pairing-state-badge" class="state-chip open">Open</span>
                         </div>
                         <div id="pairing-code-display" class="code-display">__CODE__</div>
-                        <p class="helper-text">Share this 6-digit code with anyone on the same local network to link their device.</p>
+                        <p class="helper-text">Share this 6-digit code over Wi-Fi, Tailscale, or your remote tunnel URL to link any device.</p>
 
                         <div class="code-actions-row">
                             <button type="button" id="btn-regen-code" class="btn">New Code</button>
@@ -116,13 +116,25 @@
                             <button type="button" id="btn-copy-url" class="btn-edit">Copy</button>
                         </div>
                         <div class="field-group compact-group" id="iface-selector-group">
-                            <label class="field-label" for="iface-select">Network Adapter</label>
+                            <label class="field-label" for="iface-select">Local / Tailscale Adapter</label>
                             <select id="iface-select" class="select-input"></select>
                         </div>
+                        <div class="field-group compact-group">
+                            <label class="field-label" for="quick-public-url">Remote / Tunnel URL (Optional)</label>
+                            <div class="url-copy-row">
+                                <input type="url" id="quick-public-url" class="text-input url-input" placeholder="https://your-pc.trycloudflare.com">
+                                <button type="button" id="btn-save-quick-url" class="btn-edit">Use</button>
+                                <button type="button" id="btn-clear-quick-url" class="btn-edit hidden">Reset</button>
+                            </div>
+                        </div>
+                        <p id="public-url-warning" class="notice-banner hidden">
+                            Public URL active — set an Admin Password in Settings to stay safe.
+                        </p>
                         <label class="toggle-row inline-toggle">
-                            <span>Embed pairing code in QR</span>
+                            <span>Instant connect via QR (no typing)</span>
                             <input type="checkbox" id="toggle-embed-code">
                         </label>
+                        <p id="qr-mode-hint" class="helper-text" style="text-align: center;">Scan with your phone camera to connect directly.</p>
                     </div>
                 </div>
             </section>
@@ -203,9 +215,40 @@
                     </div>
 
                     <div class="glass-panel settings-full">
-                        <div class="section-header"><h2>Windows Setup &amp; Firewall</h2></div>
+                        <div class="section-header">
+                            <h2>Remote Access (Use From Anywhere — No Local IP Needed)</h2>
+                            <span id="remote-mode-badge" class="state-chip">Local / LAN</span>
+                        </div>
+                        <p class="helper-text" style="margin-bottom: 12px;">
+                            Use <strong>Tailscale</strong> (private address like <code>http://100.x.x.x:3000</code>) or <strong>Cloudflare Tunnel</strong> (public HTTPS link) to control this PC over mobile data or any Wi-Fi. Paste that address here so your QR code and pairing link update automatically.
+                        </p>
+                        <div class="field-group">
+                            <label class="field-label" for="setting-public-url">Custom / Remote URL (leave empty for local/adapter IP)</label>
+                            <div class="url-copy-row">
+                                <input type="url" id="setting-public-url" class="text-input" placeholder="https://your-pc.trycloudflare.com or http://100.x.x.x:3000">
+                                <button type="button" id="btn-save-public-url" class="btn-save-sm">Save URL</button>
+                                <button type="button" id="btn-clear-public-url" class="btn-edit">Use Local IP</button>
+                            </div>
+                        </div>
+                        <div class="field-group" style="margin-top: 12px;">
+                            <label class="field-label" for="tunnel-cmd-input">Quick Free HTTPS Tunnel (Cloudflare Tunnel)</label>
+                            <div class="url-copy-row">
+                                <input
+                                    type="text"
+                                    id="tunnel-cmd-input"
+                                    class="text-input mono-input"
+                                    readonly
+                                    value="cloudflared tunnel --url http://localhost:__PORT__"
+                                >
+                                <button type="button" id="btn-copy-tunnel" class="btn-edit">Copy</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="glass-panel settings-full">
+                        <div class="section-header"><h2>Windows Setup &amp; Firewall (Optional for Local Wi-Fi)</h2></div>
                         <p class="helper-text" style="margin-bottom: 10px;">
-                            If phones on the same Wi-Fi cannot connect, run this command once as Administrator on your PC:
+                            Only needed if connecting directly via local Wi-Fi IP and phones cannot reach the PC:
                         </p>
                         <div class="url-copy-row">
                             <input
@@ -253,6 +296,6 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="admin.js?v=6"></script>
+    <script src="admin.js?v=10"></script>
 </body>
 </html>

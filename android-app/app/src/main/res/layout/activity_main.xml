@@ -34,7 +34,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center"
-            android:text="Enter the address shown on your PC Admin Dashboard (same Wi-Fi)."
+            android:text="Enter your PC's HTTPS tunnel URL, Tailscale address, or local Wi-Fi IP from /admin."
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
@@ -44,7 +44,7 @@
             android:layout_height="52dp"
             android:layout_marginTop="24dp"
             android:background="@color/surface"
-            android:hint="http://192.168.1.7:3000"
+            android:hint="https://my-pc.trycloudflare.com or 100.x.x.x:3000"
             android:imeOptions="actionGo"
             android:inputType="textUri"
             android:paddingStart="16dp"
@@ -102,7 +102,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center"
-            android:text="Make sure PC Command Center is running on your PC and both devices are on the same Wi-Fi."
+            android:text="Make sure PC Command Center is running and your tunnel URL, Tailscale, or Wi-Fi is active."
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 

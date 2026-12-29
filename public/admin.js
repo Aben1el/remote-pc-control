@@ -32,6 +32,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnCopyUrl = document.getElementById('btn-copy-url');
     const ifaceSelect = document.getElementById('iface-select');
     const toggleEmbedCode = document.getElementById('toggle-embed-code');
+    const quickPublicUrl = document.getElementById('quick-public-url');
+    const btnSaveQuickUrl = document.getElementById('btn-save-quick-url');
+    const btnClearQuickUrl = document.getElementById('btn-clear-quick-url');
+    const publicUrlWarning = document.getElementById('public-url-warning');
+    const qrModeHint = document.getElementById('qr-mode-hint');
 
     // Devices
     const deviceListContainer = document.getElementById('device-list-container');
@@ -56,6 +61,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnRemovePassword = document.getElementById('btn-remove-password');
     const firewallCmdInput = document.getElementById('firewall-cmd-input');
     const btnCopyFirewall = document.getElementById('btn-copy-firewall');
+    const remoteModeBadge = document.getElementById('remote-mode-badge');
+    const settingPublicUrl = document.getElementById('setting-public-url');
+    const btnSavePublicUrl = document.getElementById('btn-save-public-url');
+    const btnClearPublicUrl = document.getElementById('btn-clear-public-url');
+    const tunnelCmdInput = document.getElementById('tunnel-cmd-input');
+    const btnCopyTunnel = document.getElementById('btn-copy-tunnel');
 
     // Picker modal
     const pickerModal = document.getElementById('admin-app-picker-modal');
@@ -208,7 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const socket = io({
-        transports: ['websocket', 'polling'],
+        transports: ['polling', 'websocket'],
         reconnection: true,
         reconnectionAttempts: Infinity
     });
@@ -299,11 +310,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
         toggleRotateCode.checked = Boolean(data.rotateCodeOnPair);
         toggleEmbedCode.checked = Boolean(data.embedCodeInQr);
+        if (qrModeHint) {
+            qrModeHint.textContent = !data.pairingEnabled
+                ? 'Pairing is paused — resume to allow new QR scans.'
+                : data.embedCodeInQr
+                    ? 'Scan with your phone camera to connect directly.'
+                    : 'Scan to open the link, then enter the 6-digit code.';
+        }
 
         if (data.qrDataUrl) {
             qrImage.src = data.qrDataUrl;
         }
         pairUrlInput.value = data.pairUrl || `http://${data.ip}:${data.port}`;
+
+        const hasCustomUrl = Boolean(data.publicUrl);
+        if (document.activeElement !== quickPublicUrl) {
+            quickPublicUrl.value = data.publicUrl || '';
+        }
+        btnClearQuickUrl.classList.toggle('hidden', !hasCustomUrl);
+        const showSecurityWarning = hasCustomUrl && !data.hasAdminPassword;
+        publicUrlWarning.classList.toggle('hidden', !showSecurityWarning);
 
         // Network adapter selector
         ifaceSelect.innerHTML = '';
@@ -315,6 +341,14 @@ document.addEventListener('DOMContentLoaded', () => {
             ifaceSelect.appendChild(opt);
         });
     }
+
+    btnSaveQuickUrl.addEventListener('click', () => {
+        socket.emit('admin_update_settings', { publicUrl: quickPublicUrl.value.trim() || null });
+    });
+    btnClearQuickUrl.addEventListener('click', () => {
+        quickPublicUrl.value = '';
+        socket.emit('admin_update_settings', { publicUrl: null });
+    });
 
     btnRegen.addEventListener('click', () => socket.emit('admin_regenerate_code'));
     btnTogglePairing.addEventListener('click', () => {
@@ -668,11 +702,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (document.activeElement !== settingPcName) {
             settingPcName.value = data.pcName || '';
         }
+        if (document.activeElement !== settingPublicUrl) {
+            settingPublicUrl.value = data.publicUrl || '';
+        }
         settingDefaultRole.value = data.defaultRole || 'member';
         passwordStateBadge.textContent = data.hasAdminPassword ? 'Enabled' : 'Off';
         passwordStateBadge.className = `state-chip ${data.hasAdminPassword ? 'open' : ''}`;
         btnRemovePassword.classList.toggle('hidden', !data.hasAdminPassword);
-        firewallCmdInput.value = `netsh advfirewall firewall add rule name="PC Command Center" dir=in action=allow protocol=TCP localport=${data.port || 3000}`;
+        const port = data.port || 3000;
+        firewallCmdInput.value = `netsh advfirewall firewall add rule name="PC Command Center" dir=in action=allow protocol=TCP localport=${port}`;
+        tunnelCmdInput.value = `cloudflared tunnel --url http://localhost:${port}`;
+        remoteModeBadge.textContent = data.publicUrl ? 'Remote URL' : 'Local / Adapter';
+        remoteModeBadge.className = `state-chip ${data.publicUrl ? 'open' : ''}`;
     }
 
     btnSaveSettings.addEventListener('click', () => {
@@ -680,6 +721,15 @@ document.addEventListener('DOMContentLoaded', () => {
             pcName: settingPcName.value.trim(),
             defaultRole: settingDefaultRole.value
         });
+    });
+
+    btnSavePublicUrl.addEventListener('click', () => {
+        socket.emit('admin_update_settings', { publicUrl: settingPublicUrl.value.trim() || null });
+    });
+
+    btnClearPublicUrl.addEventListener('click', () => {
+        settingPublicUrl.value = '';
+        socket.emit('admin_update_settings', { publicUrl: null });
     });
 
     btnSetPassword.addEventListener('click', () => {
@@ -693,9 +743,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     btnRemovePassword.addEventListener('click', async () => {
-        const ok = await openConfirm('Remove Admin Password', 'Anyone on your local network will be able to open /admin without a password.');
+        const ok = await openConfirm('Remove Admin Password', 'Anyone who can reach /admin will be able to open it without a password.');
         if (ok) socket.emit('admin_set_password', { remove: true });
     });
 
     btnCopyFirewall.addEventListener('click', () => copyText(firewallCmdInput, 'Firewall command'));
+    btnCopyTunnel.addEventListener('click', () => copyText(tunnelCmdInput, 'Cloudflare Tunnel command'));
 });

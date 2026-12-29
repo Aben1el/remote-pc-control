@@ -10,26 +10,78 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 
 const app = express();
+app.set('trust proxy', 1); // Accurate client IPs behind Cloudflare Tunnel, ngrok, etc.
 const server = http.createServer(app);
-function isAllowedOrigin(origin) {
+
+function isTailscaleIp(ip) {
+    return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip || '');
+}
+
+function normalizePublicUrl(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return parsed.origin;
+    } catch {
+        return null;
+    }
+}
+
+function isAllowedOrigin(origin, reqHost, forwardedHost) {
     if (!origin) return true; // native mobile apps, curl, same-origin
     if (origin === 'null') return true; // file:// WebView
     try {
         const parsed = new URL(origin);
-        const host = parsed.hostname;
+        const host = parsed.hostname.toLowerCase();
+        const originHostPort = parsed.host.toLowerCase();
+
+        // Same-origin check against Host and reverse-proxy X-Forwarded-Host
+        const candidateHosts = [];
+        if (reqHost) candidateHosts.push(String(reqHost).trim().toLowerCase());
+        if (forwardedHost) {
+            String(forwardedHost)
+                .split(',')
+                .map((h) => h.trim().toLowerCase())
+                .filter(Boolean)
+                .forEach((h) => candidateHosts.push(h));
+        }
+        if (candidateHosts.includes(originHostPort) || candidateHosts.includes(host)) {
+            return true;
+        }
         if (
             host === 'localhost' ||
             host === '127.0.0.1' ||
             host === '::1' ||
             host === 'appassets.androidplatform.net' ||
+            host === os.hostname().toLowerCase() ||
+            host.endsWith('.local') ||
+            host.endsWith('.ts.net') ||
             parsed.protocol === 'capacitor:' ||
             parsed.protocol === 'ionic:'
         ) {
             return true;
         }
-        // Allow private LAN IPv4 origins (Wi-Fi / hotspot / Ethernet)
-        if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {
+        // Allow private LAN IPv4 (Wi-Fi / Ethernet) and Tailscale 100.64.0.0/10
+        if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host) || isTailscaleIp(host)) {
             return true;
+        }
+        // Allow platform APP_URL if set (e.g. cloud preview / hosted tunnel)
+        if (process.env.APP_URL) {
+            const envNorm = normalizePublicUrl(process.env.APP_URL);
+            if (envNorm && parsed.origin.toLowerCase() === envNorm.toLowerCase()) {
+                return true;
+            }
+        }
+        // Allow configured remote / tunnel publicUrl origin
+        const cfg = fs.existsSync(configFile) ? readJsonSafe(configFile, null) : null;
+        if (cfg && cfg.publicUrl) {
+            const norm = normalizePublicUrl(cfg.publicUrl);
+            if (norm && parsed.origin.toLowerCase() === norm.toLowerCase()) {
+                return true;
+            }
         }
         return false;
     } catch {
@@ -38,10 +90,13 @@ function isAllowedOrigin(origin) {
 }
 
 const io = new Server(server, {
+    allowRequest: (req, callback) => {
+        const origin = req.headers.origin;
+        const allowed = isAllowedOrigin(origin, req.headers.host, req.headers['x-forwarded-host']);
+        callback(null, allowed);
+    },
     cors: {
-        origin: (origin, callback) => {
-            callback(null, isAllowedOrigin(origin));
-        },
+        origin: true,
         methods: ['GET', 'POST']
     },
     pingTimeout: 20000,
@@ -158,6 +213,7 @@ function defaultConfig() {
         rotateCodeOnPair: false,
         embedCodeInQr: true,
         selectedIp: null,
+        publicUrl: null,
         adminPasswordHash: null,
         sharedWorkspaces: loadLegacyWorkspaces(),
         activityLog: []
@@ -178,6 +234,7 @@ function loadConfig() {
         rotateCodeOnPair: Boolean(raw.rotateCodeOnPair),
         embedCodeInQr: typeof raw.embedCodeInQr === 'boolean' ? raw.embedCodeInQr : true,
         selectedIp: typeof raw.selectedIp === 'string' && raw.selectedIp.trim() ? raw.selectedIp.trim() : null,
+        publicUrl: normalizePublicUrl(raw.publicUrl),
         adminPasswordHash: typeof raw.adminPasswordHash === 'string' && raw.adminPasswordHash.includes(':') ? raw.adminPasswordHash : null,
         sharedWorkspaces: sanitizeWorkspaces(raw.sharedWorkspaces) || cloneObj(DEFAULT_SHARED_WORKSPACES),
         activityLog: Array.isArray(raw.activityLog) ? raw.activityLog.slice(0, MAX_ACTIVITY_LOG) : []
@@ -330,18 +387,75 @@ function summarizeUserAgent(ua) {
     return browser ? `${osName} · ${browser}` : osName;
 }
 
+function isUnreachableIp(ip) {
+    return !ip || ip.startsWith('127.') || ip.startsWith('169.254.') || ip === '0.0.0.0';
+}
+
+function getExternalOriginFromHeaders(headers) {
+    if (headers && typeof headers === 'object') {
+        const fHost = headers['x-forwarded-host']
+            ? String(headers['x-forwarded-host']).split(',')[0].trim()
+            : '';
+        const host = fHost || (headers.host ? String(headers.host).trim() : '');
+        const proto = headers['x-forwarded-proto']
+            ? String(headers['x-forwarded-proto']).split(',')[0].trim()
+            : 'https';
+        if (host) {
+            const hostOnly = host.split(':')[0].toLowerCase();
+            if (
+                hostOnly &&
+                hostOnly !== 'localhost' &&
+                !isUnreachableIp(hostOnly) &&
+                !/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostOnly) &&
+                !isTailscaleIp(hostOnly)
+            ) {
+                const candidate = normalizePublicUrl(`${proto}://${host}`);
+                if (candidate) return candidate;
+            }
+        }
+        if (headers.origin) {
+            const parsedOrigin = normalizePublicUrl(headers.origin);
+            if (parsedOrigin) {
+                try {
+                    const h = new URL(parsedOrigin).hostname.toLowerCase();
+                    if (
+                        h !== 'localhost' &&
+                        !isUnreachableIp(h) &&
+                        !/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(h) &&
+                        !isTailscaleIp(h)
+                    ) {
+                        return parsedOrigin;
+                    }
+                } catch {
+                    // ignore
+                }
+            }
+        }
+    }
+    if (process.env.APP_URL) {
+        return normalizePublicUrl(process.env.APP_URL);
+    }
+    return null;
+}
+
 function getNetworkInterfaces() {
     const list = [];
     const interfaces = os.networkInterfaces();
     for (const [name, addrs] of Object.entries(interfaces)) {
         for (const iface of addrs || []) {
             if (iface.family === 'IPv4' && !iface.internal) {
-                list.push({ name, address: iface.address });
+                const isTs = isTailscaleIp(iface.address);
+                const isLinkLocal = iface.address.startsWith('169.254.');
+                list.push({
+                    name: isTs ? `Tailscale · ${name}` : isLinkLocal ? `Internal · ${name}` : name,
+                    address: iface.address,
+                    isTailscale: isTs
+                });
             }
         }
     }
     if (list.length === 0) {
-        list.push({ name: 'Localhost', address: '127.0.0.1' });
+        list.push({ name: 'Localhost', address: '127.0.0.1', isTailscale: false });
     }
     return list;
 }
@@ -352,19 +466,29 @@ function getActiveIp(cfg) {
         const match = interfaces.find((i) => i.address === cfg.selectedIp);
         if (match) return match.address;
     }
-    // Prefer typical home/office LAN ranges (192.168.*, 10.*, 172.16-31.*)
+    // Prefer typical home/office LAN ranges (192.168.*, 10.*, 172.16-31.*), then Tailscale
     const privateLan = interfaces.find((i) =>
         /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(i.address)
     );
-    return (privateLan || interfaces[0]).address;
+    const tailscale = interfaces.find((i) => i.isTailscale);
+    return (privateLan || tailscale || interfaces[0]).address;
 }
 
 function getPairingUrl(cfg, customOrigin) {
-    let baseUrl = customOrigin;
+    const activeIp = getActiveIp(cfg);
+    let baseUrl = cfg.publicUrl || null;
     if (!baseUrl) {
-        const ip = getActiveIp(cfg);
-        baseUrl = `http://${ip}:${PORT}`;
+        if (customOrigin && isUnreachableIp(activeIp)) {
+            baseUrl = customOrigin;
+        } else if (customOrigin && /^https:\/\//i.test(customOrigin) && !IS_WINDOWS) {
+            baseUrl = customOrigin;
+        } else if (customOrigin && /^https:\/\//i.test(customOrigin) && !cfg.selectedIp) {
+            baseUrl = customOrigin;
+        } else {
+            baseUrl = `http://${activeIp}:${PORT}`;
+        }
     }
+    baseUrl = baseUrl.replace(/\/+$/, '');
     if (cfg.embedCodeInQr && cfg.pairingEnabled) {
         return `${baseUrl}/?code=${pairingCode}`;
     }
@@ -478,6 +602,7 @@ async function buildAdminPayload(customOrigin) {
         code: pairingCode,
         ip: activeIp,
         selectedIp: cfg.selectedIp,
+        publicUrl: cfg.publicUrl,
         interfaces,
         pairUrl,
         qrDataUrl,
@@ -493,10 +618,10 @@ async function buildAdminPayload(customOrigin) {
 }
 
 async function emitAdminUpdate() {
-    const payload = await buildAdminPayload();
     for (const [, s] of io.sockets.sockets) {
         if (s.data && s.data.isAdmin) {
-            s.emit('admin_data_update', payload);
+            const origin = getExternalOriginFromHeaders(s.handshake?.headers);
+            s.emit('admin_data_update', await buildAdminPayload(origin));
         }
     }
 }
@@ -584,7 +709,7 @@ app.use(express.json({ limit: '100kb' }));
 // CORS for Android / mobile companion discovery endpoints
 app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && isAllowedOrigin(origin)) {
+    if (origin && isAllowedOrigin(origin, req.headers.host, req.headers['x-forwarded-host'])) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -620,7 +745,7 @@ app.get('/api/info', (req, res) => {
 
 app.get('/api/qr', async (req, res) => {
     const cfg = loadConfig();
-    const url = getPairingUrl(cfg);
+    const url = getPairingUrl(cfg, getExternalOriginFromHeaders(req.headers));
     const dataUrl = await generateQrDataUrl(url);
     if (!dataUrl) {
         res.status(500).json({ error: 'QR generation failed' });
@@ -718,12 +843,13 @@ io.on('connection', (socket) => {
     // =========================================================
     socket.on('admin_connect', async (sessionToken) => {
         const cfg = loadConfig();
+        const origin = getExternalOriginFromHeaders(socket.handshake?.headers);
         if (cfg.adminPasswordHash) {
             if (isValidAdminSession(sessionToken)) {
                 socket.data.adminSessionToken = sessionToken;
                 socket.data.isAdmin = true;
                 socket.emit('admin_auth_ok', { sessionToken });
-                socket.emit('admin_data_update', await buildAdminPayload());
+                socket.emit('admin_data_update', await buildAdminPayload(origin));
             } else {
                 socket.data.isAdmin = false;
                 socket.emit('admin_auth_required', { message: '' });
@@ -732,15 +858,16 @@ io.on('connection', (socket) => {
         }
         socket.data.isAdmin = true;
         socket.emit('admin_auth_ok', { sessionToken: null });
-        socket.emit('admin_data_update', await buildAdminPayload());
+        socket.emit('admin_data_update', await buildAdminPayload(origin));
     });
 
     socket.on('admin_login', async (password) => {
         const cfg = loadConfig();
+        const origin = getExternalOriginFromHeaders(socket.handshake?.headers);
         if (!cfg.adminPasswordHash) {
             socket.data.isAdmin = true;
             socket.emit('admin_auth_ok', { sessionToken: null });
-            socket.emit('admin_data_update', await buildAdminPayload());
+            socket.emit('admin_data_update', await buildAdminPayload(origin));
             return;
         }
         if (!verifyPassword(String(password || ''), cfg.adminPasswordHash)) {
@@ -753,7 +880,7 @@ io.on('connection', (socket) => {
         socket.data.isAdmin = true;
         addActivity('Admin', 'auth', 'Admin dashboard unlocked');
         socket.emit('admin_auth_ok', { sessionToken });
-        socket.emit('admin_data_update', await buildAdminPayload());
+        socket.emit('admin_data_update', await buildAdminPayload(origin));
     });
 
     socket.on('admin_logout', () => {
@@ -770,7 +897,8 @@ io.on('connection', (socket) => {
 
     socket.on('admin_get_data', async () => {
         if (!requireAdmin()) return;
-        socket.emit('admin_data_update', await buildAdminPayload());
+        const origin = getExternalOriginFromHeaders(socket.handshake?.headers);
+        socket.emit('admin_data_update', await buildAdminPayload(origin));
     });
 
     socket.on('admin_regenerate_code', async () => {
@@ -807,6 +935,23 @@ io.on('connection', (socket) => {
         }
         if (patch.selectedIp === null || typeof patch.selectedIp === 'string') {
             cfg.selectedIp = patch.selectedIp || null;
+        }
+        if (patch.publicUrl !== undefined) {
+            if (patch.publicUrl === null || String(patch.publicUrl).trim() === '') {
+                cfg.publicUrl = null;
+                changedSummary.push('Remote URL cleared (using adapter IP)');
+            } else {
+                const normalized = normalizePublicUrl(patch.publicUrl);
+                if (!normalized) {
+                    socket.emit('admin_toast', {
+                        success: false,
+                        message: 'Invalid URL — include http:// or https://'
+                    });
+                    return;
+                }
+                cfg.publicUrl = normalized;
+                changedSummary.push(`Remote URL → ${normalized}`);
+            }
         }
 
         saveConfig(cfg);

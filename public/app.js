@@ -118,6 +118,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (isAndroidApp) {
+        const openAdminWrap = document.getElementById('open-admin-wrap');
+        if (openAdminWrap) openAdminWrap.classList.add('hidden');
         switchServerPairBtn.classList.remove('hidden');
         switchServerBtn.classList.remove('hidden');
         switchServerSep.classList.remove('hidden');
@@ -142,17 +144,30 @@ document.addEventListener('DOMContentLoaded', () => {
         myToken = null;
     }
 
-    // Auto-fill pairing code if opened from QR link (?code=123456)
+    // Auto-pair immediately if opened from a QR code link (?code=123456)
+    let pendingQrCode = null;
     try {
         const params = new URLSearchParams(window.location.search);
         const qrCode = (params.get('code') || '').replace(/\D/g, '').slice(0, 6);
         if (qrCode.length === 6) {
+            pendingQrCode = qrCode;
             pairInput.value = qrCode;
             // Remove code from address bar cleanly
             window.history.replaceState({}, '', window.location.pathname);
         }
     } catch {
         // Ignore URL parsing errors
+    }
+
+    let autoPairTimerId = null;
+    function tryAutoPairFromQr() {
+        if (!pendingQrCode || !socket.connected || !state.pairingEnabled || isPairing) return;
+        const codeToUse = pendingQrCode;
+        pendingQrCode = null;
+        clearTimeout(autoPairTimerId);
+        pairInput.value = codeToUse;
+        setConnStatus('connecting', 'Connecting from QR code…');
+        submitPairing();
     }
 
     function saveToken(token) {
@@ -373,7 +388,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const socket = io({
-        transports: ['websocket', 'polling'],
+        transports: ['polling', 'websocket'],
         reconnection: true,
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,
@@ -395,6 +410,12 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             showPairingScreen();
             updatePowerControls();
+            if (pendingQrCode) {
+                setConnStatus('connecting', 'Connecting from QR code…');
+                clearTimeout(autoPairTimerId);
+                // Wait briefly for host_info so suggested device name is pre-filled
+                autoPairTimerId = setTimeout(tryAutoPairFromQr, 350);
+            }
         }
     }
 
@@ -473,6 +494,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (info.suggestedDeviceName && !deviceNameInput.value.trim()) {
             deviceNameInput.value = info.suggestedDeviceName;
         }
+        if (pendingQrCode && !myToken && state.pairingEnabled && socket.connected) {
+            tryAutoPairFromQr();
+        }
     });
 
     // Pairing input & submit
@@ -501,7 +525,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function submitPairing() {
         setPairError('');
         if (!socket.connected) {
-            setPairError('Not connected to PC yet. Check Wi-Fi and firewall.');
+            setPairError('Not connected to PC yet. Check Wi-Fi, Tailscale, or your tunnel URL.');
             return;
         }
         if (!state.pairingEnabled) {
@@ -568,6 +592,10 @@ document.addEventListener('DOMContentLoaded', () => {
         saveToken(null);
         state.device = null;
         showPairingScreen();
+        if (pendingQrCode && state.pairingEnabled && socket.connected) {
+            tryAutoPairFromQr();
+            return;
+        }
         setPairError('Pairing expired or removed on PC. Enter the new code.');
     });
 

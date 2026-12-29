@@ -161,12 +161,27 @@ class MainActivity : AppCompatActivity() {
         var url = raw.trim()
         if (url.isEmpty()) return ""
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            url = "http://$url"
+            val lower = url.lowercase()
+            val isIpOrLocal = lower.matches(Regex("""^(\d{1,3}\.){3}\d{1,3}(:\d+)?(/.*)?$""")) ||
+                lower.startsWith("localhost") ||
+                lower.contains(".local")
+            val isLikelyHttpsDomain = lower.contains(".trycloudflare.com") ||
+                lower.contains(".ngrok") ||
+                lower.contains(".ts.net") ||
+                (!isIpOrLocal && lower.contains(".") && !lower.contains(":"))
+            url = if (isLikelyHttpsDomain) "https://$url" else "http://$url"
         }
         return try {
             val parsed = URL(url)
-            val port = if (parsed.port != -1) parsed.port else {
-                if (parsed.protocol == "https") -1 else DEFAULT_PORT
+            val isIpOrLocal = parsed.host.matches(Regex("""^(\d{1,3}\.){3}\d{1,3}$""")) ||
+                parsed.host.equals("localhost", ignoreCase = true) ||
+                parsed.host.endsWith(".local", ignoreCase = true)
+            val port = if (parsed.port != -1) {
+                parsed.port
+            } else if (parsed.protocol == "https" || !isIpOrLocal) {
+                -1
+            } else {
+                DEFAULT_PORT
             }
             val portPart = if (port != -1) ":$port" else ""
             val queryPart = if (!parsed.query.isNullOrEmpty()) "?${parsed.query}" else ""
@@ -189,7 +204,7 @@ class MainActivity : AppCompatActivity() {
     private fun verifyAndConnect(rawInput: String) {
         val normalized = normalizeServerUrl(rawInput)
         if (normalized.isEmpty()) {
-            setupStatusText.text = "Enter a valid IP or URL, like 192.168.1.7:3000"
+            setupStatusText.text = "Enter a tunnel URL, Tailscale address, or local IP (e.g., 192.168.1.7:3000)"
             return
         }
 
@@ -206,8 +221,9 @@ class MainActivity : AppCompatActivity() {
 
             try {
                 val conn = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 3500
-                    readTimeout = 3500
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
                     requestMethod = "GET"
                 }
                 if (conn.responseCode in 200..299) {
@@ -234,7 +250,7 @@ class MainActivity : AppCompatActivity() {
                     loadRemote(normalized)
                 } else {
                     setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-                    setupStatusText.text = "Cannot reach PC ($errMsg). Check Wi-Fi, IP, and port 3000."
+                    setupStatusText.text = "Cannot reach PC ($errMsg). Check your URL, Tailscale, or Wi-Fi."
                 }
             }
         }
@@ -260,7 +276,7 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.GONE
         setupContainer.visibility = View.GONE
         errorContainer.visibility = View.VISIBLE
-        errorDetailText.text = "$message\n\nMake sure PC Command Center is running and both devices are on the same Wi-Fi."
+        errorDetailText.text = "$message\n\nMake sure PC Command Center is running and your tunnel URL, Tailscale, or Wi-Fi is reachable."
     }
 
     private fun vibrateDevice(ms: Long) {

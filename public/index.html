@@ -11,7 +11,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=7">
+    <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -66,6 +66,11 @@
             <p id="pair-error" class="pin-error" role="alert">Invalid code. Try again.</p>
 
             <button type="button" id="switch-server-pair-btn" class="btn-text-link hidden">Switch PC address</button>
+
+            <div id="open-admin-wrap" class="admin-entry-wrap">
+                <span class="admin-entry-label">On this PC?</span>
+                <a href="/admin" id="open-admin-link" class="admin-entry-link">Open Admin &amp; QR Code →</a>
+            </div>
         </section>
 
         <!-- MAIN DASHBOARD -->
@@ -205,6 +210,6 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app.js?v=7"></script>
+    <script src="app.js?v=10"></script>
 </body>
 </html>
