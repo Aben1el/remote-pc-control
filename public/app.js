@@ -43,8 +43,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // App picker modal
     const appPickerModal = document.getElementById('app-picker-modal');
+    const appPickerTitle = document.getElementById('app-picker-title');
     const appPickerSearch = document.getElementById('app-picker-search');
-    const appChipsContainer = document.getElementById('app-chips-container');
+    const appPickerTabs = document.getElementById('app-picker-tabs');
+    const appPickerStatus = document.getElementById('app-picker-status');
+    const appPickerRescan = document.getElementById('app-picker-rescan');
+    const appPickerList = document.getElementById('app-picker-list');
+    const appPickerSummary = document.getElementById('app-picker-summary');
+    const appPickerDone = document.getElementById('app-picker-done');
+    const appPickerClose = document.getElementById('close-app-picker');
 
     // Rename modal
     const renameModal = document.getElementById('rename-modal');
@@ -94,11 +101,34 @@ document.addEventListener('DOMContentLoaded', () => {
         device: null,
         sharedWorkspaces: {},
         personalWorkspaces: {},
+        privacyLocked: false,
+        volume: 50,
+        muted: false,
         activeScope: 'shared', // 'shared' | 'personal'
         draftWorkspaces: {}
     };
 
-    let activeInputForPicker = null;
+    // Privacy Lock, Volume & Trackpad elements
+    const privacyLockBtn = document.getElementById('privacy-lock-btn');
+    const unlockPcBtn = document.getElementById('unlock-pc-btn');
+    const unlockPcSub = document.getElementById('unlock-pc-sub');
+    const volumeSlider = document.getElementById('volume-slider');
+    const volumeLevelLabel = document.getElementById('volume-level-label');
+    const volumeMuteBtn = document.getElementById('volume-mute-btn');
+    const volumeIconOn = document.getElementById('volume-icon-on');
+    const volumeIconOff = document.getElementById('volume-icon-off');
+    const volumeDownBtn = document.getElementById('volume-down-btn');
+    const volumeUpBtn = document.getElementById('volume-up-btn');
+    const trackpadModal = document.getElementById('trackpad-modal');
+    const expandTrackpadBtn = document.getElementById('expand-trackpad-btn');
+    const closeTrackpadModal = document.getElementById('close-trackpad-modal');
+    const inlineTrackpad = document.getElementById('inline-trackpad');
+    const modalTrackpad = document.getElementById('modal-trackpad');
+    const remoteKbInput = document.getElementById('remote-kb-input');
+    const remoteKbSend = document.getElementById('remote-kb-send');
+    const modalKbInput = document.getElementById('modal-kb-input');
+    const modalKbSend = document.getElementById('modal-kb-send');
+
     let isPairing = false;
     let pairTimeoutId = null;
     let cooldownTimerId = null;
@@ -169,12 +199,34 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    const pairScanQrBtn = document.getElementById('pair-scan-qr-btn');
+    const footerScanQrBtn = document.getElementById('footer-scan-qr-btn');
+    const footerScanQrSep = document.getElementById('footer-scan-qr-sep');
+
+    function triggerNativeQrScanner() {
+        haptic(14);
+        if (window.AndroidApp && typeof window.AndroidApp.scanQr === 'function') {
+            window.AndroidApp.scanQr();
+            return;
+        }
+        showToast('Update the Android app from Android Studio to use the QR scanner.', true);
+    }
+
     if (isAndroidApp) {
         const openAdminWrap = document.getElementById('open-admin-wrap');
         if (openAdminWrap) openAdminWrap.classList.add('hidden');
         switchServerPairBtn.classList.remove('hidden');
         switchServerBtn.classList.remove('hidden');
         switchServerSep.classList.remove('hidden');
+        if (pairScanQrBtn) {
+            pairScanQrBtn.classList.remove('hidden');
+            pairScanQrBtn.addEventListener('click', triggerNativeQrScanner);
+        }
+        if (footerScanQrBtn && footerScanQrSep) {
+            footerScanQrBtn.classList.remove('hidden');
+            footerScanQrSep.classList.remove('hidden');
+            footerScanQrBtn.addEventListener('click', triggerNativeQrScanner);
+        }
         const goSwitchServer = () => {
             haptic(12);
             window.AndroidApp.changeServer();
@@ -348,12 +400,42 @@ document.addEventListener('DOMContentLoaded', () => {
             state.activeScope = 'personal';
         }
 
+        if (typeof payload.privacyLocked === 'boolean') state.privacyLocked = payload.privacyLocked;
+        if (typeof payload.volume === 'number') state.volume = payload.volume;
+        if (typeof payload.muted === 'boolean') state.muted = payload.muted;
+
         const canWake = Boolean(perms.canLockSleep || perms.canShutdown);
         syncWolToAndroid(payload.wol, canWake);
 
+        updatePrivacyUi();
+        updateVolumeUi();
         updatePowerControls();
         updateWorkspaceTabs();
         renderWorkspaces();
+    }
+
+    function updatePrivacyUi() {
+        const locked = Boolean(state.privacyLocked);
+        if (privacyLockBtn) privacyLockBtn.classList.toggle('is-locked', locked);
+        if (unlockPcBtn) unlockPcBtn.classList.toggle('is-locked', locked);
+        if (unlockPcSub) {
+            unlockPcSub.textContent = locked ? 'Tap to unlock now' : 'Fingerprint unlock';
+        }
+    }
+
+    function updateVolumeUi() {
+        const lvl = Math.max(0, Math.min(100, Math.round(Number(state.volume) || 0)));
+        const muted = Boolean(state.muted);
+        if (volumeSlider && document.activeElement !== volumeSlider) {
+            volumeSlider.value = String(lvl);
+        }
+        if (volumeLevelLabel) {
+            volumeLevelLabel.textContent = muted ? 'Muted' : `${lvl}%`;
+            volumeLevelLabel.classList.toggle('is-muted', muted);
+        }
+        if (volumeMuteBtn) volumeMuteBtn.classList.toggle('is-muted', muted);
+        if (volumeIconOn) volumeIconOn.classList.toggle('hidden', muted);
+        if (volumeIconOff) volumeIconOff.classList.toggle('hidden', !muted);
     }
 
     function updatePowerControls() {
@@ -361,6 +443,13 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('.power-grid .btn[data-action]').forEach((btn) => {
             const permKey = btn.dataset.perm;
             const allowed = permKey ? Boolean(perms[permKey]) : false;
+            btn.disabled = !isConnected || !allowed;
+            btn.classList.toggle('btn-restricted', !allowed);
+        });
+
+        [privacyLockBtn, unlockPcBtn].forEach((btn) => {
+            if (!btn) return;
+            const allowed = Boolean(perms.canLockSleep);
             btn.disabled = !isConnected || !allowed;
             btn.classList.toggle('btn-restricted', !allowed);
         });
@@ -760,7 +849,28 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // Workspace editor
+    // Workspace editor & Multi-select PC App Picker
+    const pcAppPicker = window.RelayAppPicker.createPickerController({
+        modal: appPickerModal,
+        titleEl: appPickerTitle,
+        searchInput: appPickerSearch,
+        tabsContainer: appPickerTabs,
+        statusEl: appPickerStatus,
+        rescanBtn: appPickerRescan,
+        listContainer: appPickerList,
+        summaryEl: appPickerSummary,
+        doneBtn: appPickerDone,
+        closeBtn: appPickerClose,
+        getSocket: () => socket
+    });
+
+    window.RelayAppPicker.onCatalogUpdate(() => {
+        if (!modal.classList.contains('hidden')) {
+            syncDraftFromDom();
+            renderEditor();
+        }
+    });
+
     editBtn.addEventListener('click', () => {
         const source = state.activeScope === 'shared'
             ? state.sharedWorkspaces
@@ -772,6 +882,7 @@ document.addEventListener('DOMContentLoaded', () => {
         editorScopeNote.textContent = state.activeScope === 'shared'
             ? 'Changes sync immediately to every paired device on this PC.'
             : 'These workspaces are private to this device.';
+        pcAppPicker.preload(socket);
         renderEditor();
         modal.classList.remove('hidden');
     });
@@ -787,8 +898,17 @@ document.addEventListener('DOMContentLoaded', () => {
             idx += 1;
             newName = `Workspace ${idx}`;
         }
-        state.draftWorkspaces[newName] = [''];
+        state.draftWorkspaces[newName] = [];
         renderEditor();
+        pcAppPicker.open({
+            workspaceName: newName,
+            currentItems: [],
+            onApply: (items) => {
+                syncDraftFromDom();
+                state.draftWorkspaces[newName] = items;
+                renderEditor();
+            }
+        });
     });
 
     document.getElementById('save-workspaces').addEventListener('click', () => {
@@ -801,7 +921,7 @@ document.addEventListener('DOMContentLoaded', () => {
         for (const [k, items] of Object.entries(state.draftWorkspaces)) {
             const name = k.trim();
             if (!name) continue;
-            cleaned[name] = (items || []).map((v) => v.trim()).filter(Boolean);
+            cleaned[name] = (items || []).map((v) => String(v).trim()).filter(Boolean);
         }
         socket.emit('save_workspaces', {
             scope: state.activeScope,
@@ -815,14 +935,32 @@ document.addEventListener('DOMContentLoaded', () => {
             const nameInput = editor.querySelector('.workspace-name-input');
             const key = nameInput.value.trim() || nameInput.dataset.originalName;
             if (!key) return;
-            next[key] = Array.from(editor.querySelectorAll('.item-input')).map((inp) => inp.value);
+            const values = [];
+            editor.querySelectorAll('.item-list > *').forEach((row) => {
+                const customInput = row.querySelector('.item-input');
+                if (customInput) {
+                    values.push(customInput.value);
+                } else if (row.dataset && row.dataset.value) {
+                    values.push(row.dataset.value);
+                }
+            });
+            next[key] = values;
         });
         state.draftWorkspaces = next;
     }
 
     function renderEditor() {
         editorContainer.innerHTML = '';
-        Object.keys(state.draftWorkspaces).forEach((workspaceName) => {
+        const names = Object.keys(state.draftWorkspaces);
+        if (names.length === 0) {
+            const empty = document.createElement('p');
+            empty.className = 'empty-state';
+            empty.textContent = 'No workspaces yet. Tap "+ New Workspace" below to pick apps from your PC.';
+            editorContainer.appendChild(empty);
+            return;
+        }
+
+        names.forEach((workspaceName) => {
             const workspaceDiv = document.createElement('div');
             workspaceDiv.className = 'workspace-editor';
 
@@ -853,21 +991,60 @@ document.addEventListener('DOMContentLoaded', () => {
             headerDiv.appendChild(deleteBtn);
             workspaceDiv.appendChild(headerDiv);
 
-            const itemList = document.createElement('div');
-            itemList.className = 'item-list';
             const items = Array.isArray(state.draftWorkspaces[workspaceName])
                 ? state.draftWorkspaces[workspaceName]
                 : [];
+            const realCount = items.filter((v) => String(v || '').trim()).length;
+            const metaLine = document.createElement('p');
+            metaLine.className = 'workspace-meta-line';
+            metaLine.textContent = realCount === 0
+                ? 'No apps selected yet'
+                : `${realCount} app${realCount === 1 ? '' : 's'} / site${realCount === 1 ? '' : 's'}`;
+            workspaceDiv.appendChild(metaLine);
+
+            const itemList = document.createElement('div');
+            itemList.className = 'item-list';
             items.forEach((item, index) => {
-                itemList.appendChild(createItemRow(item, index));
+                const trimmed = String(item || '').trim();
+                if (!trimmed) {
+                    itemList.appendChild(createCustomItemRow('', index));
+                } else {
+                    itemList.appendChild(createAppCardRow(trimmed, index));
+                }
             });
             workspaceDiv.appendChild(itemList);
 
-            const addItemBtn = document.createElement('button');
-            addItemBtn.type = 'button';
-            addItemBtn.className = 'btn-add-item';
-            addItemBtn.textContent = '+ Add App or Website';
-            addItemBtn.onclick = () => {
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'workspace-editor-actions';
+
+            const chooseBtn = document.createElement('button');
+            chooseBtn.type = 'button';
+            chooseBtn.className = 'btn-choose-pc-apps';
+            chooseBtn.textContent = 'Choose apps from PC';
+            chooseBtn.onclick = () => {
+                syncDraftFromDom();
+                const key = nameInput.value.trim() || workspaceName;
+                const current = (state.draftWorkspaces[key] || [])
+                    .map((v) => String(v || '').trim())
+                    .filter(Boolean);
+                pcAppPicker.open({
+                    workspaceName: key,
+                    currentItems: current,
+                    onApply: (selected) => {
+                        syncDraftFromDom();
+                        const targetKey = nameInput.value.trim() || key;
+                        state.draftWorkspaces[targetKey] = selected;
+                        renderEditor();
+                    }
+                });
+            };
+
+            const customBtn = document.createElement('button');
+            customBtn.type = 'button';
+            customBtn.className = 'btn-add-custom-item';
+            customBtn.textContent = '+ Custom';
+            customBtn.title = 'Add a custom URL or .exe path';
+            customBtn.onclick = () => {
                 syncDraftFromDom();
                 const key = nameInput.value.trim() || workspaceName;
                 if (!Array.isArray(state.draftWorkspaces[key])) {
@@ -876,12 +1053,57 @@ document.addEventListener('DOMContentLoaded', () => {
                 state.draftWorkspaces[key].push('');
                 renderEditor();
             };
-            workspaceDiv.appendChild(addItemBtn);
+
+            actionsRow.appendChild(chooseBtn);
+            actionsRow.appendChild(customBtn);
+            workspaceDiv.appendChild(actionsRow);
             editorContainer.appendChild(workspaceDiv);
         });
     }
 
-    function createItemRow(value, index) {
+    function createAppCardRow(value, index) {
+        const row = document.createElement('div');
+        row.className = 'workspace-app-row';
+        row.dataset.value = value;
+
+        const meta = window.RelayAppPicker.resolveDisplayMeta(value);
+        const info = document.createElement('div');
+        info.className = 'workspace-app-info';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'workspace-app-name';
+        nameEl.textContent = meta.label;
+
+        const subEl = document.createElement('span');
+        subEl.className = 'workspace-app-sub';
+        subEl.textContent = meta.subtitle;
+
+        info.appendChild(nameEl);
+        info.appendChild(subEl);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'btn-remove-item';
+        removeBtn.title = 'Remove';
+        removeBtn.textContent = '×';
+        removeBtn.onclick = () => {
+            syncDraftFromDom();
+            const editor = row.closest('.workspace-editor');
+            const nameInput = editor.querySelector('.workspace-name-input');
+            const key = nameInput.value.trim() || nameInput.dataset.originalName;
+            if (Array.isArray(state.draftWorkspaces[key])) {
+                state.draftWorkspaces[key].splice(index, 1);
+            }
+            renderEditor();
+        };
+
+        row.appendChild(window.RelayAppPicker.createIconTile(meta));
+        row.appendChild(info);
+        row.appendChild(removeBtn);
+        return row;
+    }
+
+    function createCustomItemRow(value, index) {
         const row = document.createElement('div');
         row.className = 'item-input-row';
 
@@ -889,20 +1111,7 @@ document.addEventListener('DOMContentLoaded', () => {
         input.type = 'text';
         input.className = 'item-input';
         input.value = value;
-        input.placeholder = 'App name, URL, or .exe path…';
-
-        const appBtn = document.createElement('button');
-        appBtn.type = 'button';
-        appBtn.className = 'btn-select-app';
-        appBtn.title = 'Quick pick app or website';
-        appBtn.textContent = '+';
-        appBtn.onclick = () => {
-            activeInputForPicker = input;
-            appPickerSearch.value = '';
-            renderAppPicker('');
-            appPickerModal.classList.remove('hidden');
-            appPickerSearch.focus();
-        };
+        input.placeholder = 'Website URL or C:\\path\\to\\app.exe';
 
         const removeBtn = document.createElement('button');
         removeBtn.type = 'button';
@@ -921,49 +1130,14 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         row.appendChild(input);
-        row.appendChild(appBtn);
         row.appendChild(removeBtn);
         return row;
     }
 
-    // Quick App Picker
-    function renderAppPicker(filter) {
-        const q = String(filter || '').trim().toLowerCase();
-        appChipsContainer.innerHTML = '';
-        const matches = QUICK_APPS.filter(
-            (a) => !q || a.label.toLowerCase().includes(q) || a.value.toLowerCase().includes(q)
-        );
-        if (matches.length === 0) {
-            const empty = document.createElement('p');
-            empty.className = 'empty-state';
-            empty.style.gridColumn = '1 / -1';
-            empty.textContent = 'No matching apps. Close and type any URL or .exe path.';
-            appChipsContainer.appendChild(empty);
-            return;
-        }
-        matches.forEach((app) => {
-            const chip = document.createElement('button');
-            chip.type = 'button';
-            chip.className = 'app-chip';
-            chip.textContent = app.label;
-            chip.onclick = () => {
-                if (activeInputForPicker) {
-                    activeInputForPicker.value = app.value;
-                }
-                appPickerModal.classList.add('hidden');
-            };
-            appChipsContainer.appendChild(chip);
-        });
-    }
-
-    appPickerSearch.addEventListener('input', () => renderAppPicker(appPickerSearch.value));
-    document.getElementById('close-app-picker').addEventListener('click', () => {
-        appPickerModal.classList.add('hidden');
-    });
-
     // Backdrop tap & Escape key closing + Android Back Button hook
-    const MODAL_STACK = [confirmModal, appPickerModal, renameModal, modal];
+    const MODAL_STACK = [confirmModal, appPickerModal, trackpadModal, renameModal, modal];
     MODAL_STACK.forEach((m) => {
+        if (!m) return;
         m.addEventListener('click', (e) => {
             if (e.target === m) {
                 if (m === confirmModal) confirmCancel.click();
@@ -1020,6 +1194,309 @@ document.addEventListener('DOMContentLoaded', () => {
                 labelEl.textContent = originalLabel;
                 updatePowerControls();
             }, 1500);
+        });
+    });
+
+    // Privacy Lock & Native Fingerprint Unlock PC
+    socket.on('privacy_state', (data) => {
+        if (data && typeof data.locked === 'boolean') {
+            state.privacyLocked = data.locked;
+            updatePrivacyUi();
+        }
+    });
+
+    socket.on('volume_state', (data) => {
+        if (!data) return;
+        if (typeof data.level === 'number') state.volume = data.level;
+        if (typeof data.muted === 'boolean') state.muted = data.muted;
+        updateVolumeUi();
+    });
+
+    if (privacyLockBtn) {
+        privacyLockBtn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline — cannot lock PC', true);
+                return;
+            }
+            if (!getPerms().canLockSleep) {
+                showToast('Restricted by PC owner', true);
+                return;
+            }
+            haptic(20);
+            socket.emit('privacy_lock');
+        });
+    }
+
+    function performPrivacyUnlock() {
+        if (!isConnected) {
+            showToast('Offline — cannot unlock PC', true);
+            return;
+        }
+        socket.emit('privacy_unlock');
+    }
+
+    window.__relayOnUnlockAuth = (ok, message) => {
+        if (ok) {
+            performPrivacyUnlock();
+        } else if (message) {
+            showToast(message, true);
+        }
+    };
+
+    if (unlockPcBtn) {
+        unlockPcBtn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline — cannot unlock PC', true);
+                return;
+            }
+            if (!getPerms().canLockSleep) {
+                showToast('Restricted by PC owner', true);
+                return;
+            }
+            haptic(18);
+            if (window.AndroidApp && typeof window.AndroidApp.authenticateUnlock === 'function') {
+                window.AndroidApp.authenticateUnlock();
+                return;
+            }
+            performPrivacyUnlock();
+        });
+    }
+
+    // Volume & Mute Controls (throttled for smooth dragging)
+    let volSendTimer = null;
+    let pendingVol = null;
+    function queueVolumeSend(level, immediate = false) {
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(level) || 0)));
+        state.volume = clamped;
+        updateVolumeUi();
+        if (!isConnected) return;
+        if (immediate) {
+            clearTimeout(volSendTimer);
+            volSendTimer = null;
+            pendingVol = null;
+            socket.emit('volume_set', { level: clamped });
+            return;
+        }
+        pendingVol = clamped;
+        if (!volSendTimer) {
+            volSendTimer = setTimeout(() => {
+                volSendTimer = null;
+                if (pendingVol !== null) {
+                    socket.emit('volume_set', { level: pendingVol });
+                    pendingVol = null;
+                }
+            }, 50);
+        }
+    }
+
+    if (volumeSlider) {
+        volumeSlider.addEventListener('input', () => queueVolumeSend(volumeSlider.value, false));
+        volumeSlider.addEventListener('change', () => queueVolumeSend(volumeSlider.value, true));
+    }
+    if (volumeDownBtn) {
+        volumeDownBtn.addEventListener('click', () => {
+            haptic(10);
+            queueVolumeSend((state.volume || 0) - 5, true);
+        });
+    }
+    if (volumeUpBtn) {
+        volumeUpBtn.addEventListener('click', () => {
+            haptic(10);
+            queueVolumeSend((state.volume || 0) + 5, true);
+        });
+    }
+    if (volumeMuteBtn) {
+        volumeMuteBtn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline — cannot mute PC', true);
+                return;
+            }
+            haptic(14);
+            const nextMuted = !state.muted;
+            state.muted = nextMuted;
+            updateVolumeUi();
+            socket.emit('volume_mute', { muted: nextMuted });
+        });
+    }
+
+    // Remote Touchpad (coalesced move events, 1-finger tap = left click, 2-finger tap = right click)
+    let accumDx = 0;
+    let accumDy = 0;
+    let moveFlushTimer = null;
+    function queueMouseMove(dx, dy) {
+        accumDx += dx;
+        accumDy += dy;
+        if (!moveFlushTimer) {
+            moveFlushTimer = setTimeout(() => {
+                moveFlushTimer = null;
+                const sx = Math.round(accumDx);
+                const sy = Math.round(accumDy);
+                accumDx = 0;
+                accumDy = 0;
+                if (isConnected && (sx !== 0 || sy !== 0)) {
+                    socket.emit('mouse_move', { dx: sx, dy: sy });
+                }
+            }, 28);
+        }
+    }
+
+    function bindTrackpadSurface(el) {
+        if (!el) return;
+        const SENSITIVITY = 1.65;
+        let lastX = 0;
+        let lastY = 0;
+        let startTime = 0;
+        let movedDist = 0;
+        let maxTouches = 0;
+        let twoFingerLastY = 0;
+
+        el.addEventListener('touchstart', (e) => {
+            if (!isConnected) return;
+            el.classList.add('active');
+            maxTouches = Math.max(maxTouches, e.touches.length);
+            if (e.touches.length === 1) {
+                lastX = e.touches[0].clientX;
+                lastY = e.touches[0].clientY;
+                startTime = Date.now();
+                movedDist = 0;
+            } else if (e.touches.length === 2) {
+                twoFingerLastY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            }
+        }, { passive: true });
+
+        el.addEventListener('touchmove', (e) => {
+            if (!isConnected) return;
+            e.preventDefault();
+            maxTouches = Math.max(maxTouches, e.touches.length);
+            if (e.touches.length === 1) {
+                const t = e.touches[0];
+                const dx = (t.clientX - lastX) * SENSITIVITY;
+                const dy = (t.clientY - lastY) * SENSITIVITY;
+                movedDist += Math.hypot(t.clientX - lastX, t.clientY - lastY);
+                lastX = t.clientX;
+                lastY = t.clientY;
+                queueMouseMove(dx, dy);
+            } else if (e.touches.length === 2) {
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                const dy = midY - twoFingerLastY;
+                movedDist += Math.abs(dy);
+                if (Math.abs(dy) >= 6) {
+                    twoFingerLastY = midY;
+                    socket.emit('mouse_scroll', { delta: dy > 0 ? -120 : 120 });
+                }
+            }
+        }, { passive: false });
+
+        el.addEventListener('touchend', (e) => {
+            if (e.touches.length > 0) return;
+            el.classList.remove('active');
+            if (!isConnected) return;
+            const elapsed = Date.now() - startTime;
+            if (elapsed < 260 && movedDist < 12) {
+                if (maxTouches >= 2) {
+                    haptic(14);
+                    socket.emit('mouse_click', { button: 'right' });
+                } else {
+                    haptic(10);
+                    socket.emit('mouse_click', { button: 'left' });
+                }
+            }
+            maxTouches = 0;
+        });
+
+        // Desktop preview mouse drag support
+        let mouseDown = false;
+        el.addEventListener('mousedown', (e) => {
+            mouseDown = true;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            startTime = Date.now();
+            movedDist = 0;
+            el.classList.add('active');
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!mouseDown || !isConnected) return;
+            const dx = (e.clientX - lastX) * SENSITIVITY;
+            const dy = (e.clientY - lastY) * SENSITIVITY;
+            movedDist += Math.hypot(e.clientX - lastX, e.clientY - lastY);
+            lastX = e.clientX;
+            lastY = e.clientY;
+            queueMouseMove(dx, dy);
+        });
+        window.addEventListener('mouseup', () => {
+            if (!mouseDown) return;
+            mouseDown = false;
+            el.classList.remove('active');
+            if (isConnected && Date.now() - startTime < 220 && movedDist < 8) {
+                socket.emit('mouse_click', { button: 'left' });
+            }
+        });
+    }
+
+    bindTrackpadSurface(inlineTrackpad);
+    bindTrackpadSurface(modalTrackpad);
+
+    document.querySelectorAll('.btn-trackpad-action[data-click]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            haptic(12);
+            socket.emit('mouse_click', { button: btn.dataset.click });
+        });
+    });
+
+    document.querySelectorAll('.btn-trackpad-action[data-scroll]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            haptic(8);
+            socket.emit('mouse_scroll', { delta: Number(btn.dataset.scroll) || 0 });
+        });
+    });
+
+    if (expandTrackpadBtn && trackpadModal) {
+        expandTrackpadBtn.addEventListener('click', () => {
+            trackpadModal.classList.remove('hidden');
+        });
+    }
+    if (closeTrackpadModal && trackpadModal) {
+        closeTrackpadModal.addEventListener('click', () => {
+            trackpadModal.classList.add('hidden');
+        });
+    }
+
+    // Remote Keyboard Typing & Quick Keys
+    function wireKeyboardInput(inputEl, sendBtn) {
+        if (!inputEl || !sendBtn) return;
+        const send = () => {
+            if (!isConnected) {
+                showToast('Offline — cannot type on PC', true);
+                return;
+            }
+            const text = inputEl.value;
+            if (!text) return;
+            haptic(10);
+            socket.emit('keyboard_text', { text });
+            inputEl.value = '';
+        };
+        sendBtn.addEventListener('click', send);
+        inputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                send();
+            }
+        });
+    }
+
+    wireKeyboardInput(remoteKbInput, remoteKbSend);
+    wireKeyboardInput(modalKbInput, modalKbSend);
+
+    document.querySelectorAll('.btn-quick-key[data-key]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline', true);
+                return;
+            }
+            haptic(10);
+            socket.emit('keyboard_key', { key: btn.dataset.key });
         });
     });
 });

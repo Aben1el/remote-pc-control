@@ -3,11 +3,12 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const { createWindowsController } = require('./windows-control');
 
 const app = express();
 app.set('trust proxy', 1); // Accurate client IPs behind Cloudflare Tunnel, ngrok, etc.
@@ -616,17 +617,34 @@ function sanitizeWorkspaces(input) {
     return clean;
 }
 
+// --- Installed PC Apps Scanner (Cached) ---
+const APP_SCAN_CACHE_MS = 5 * 60 * 1000;
+const APP_NOISE_RE = /\b(uninstall|unins\d+|remove|repair|readme|release notes|license|documentation|manual|help|guide|website|homepage|check for updates|updater|debug|diagnostic|command prompt.*x86|developer command prompt|native tools)\b/i;
+let installedAppsCache = { apps: [], scannedAt: 0, promise: null };
+
 function isSafeLaunchTarget(target) {
     if (typeof target !== 'string') return false;
     const trimmed = target.trim();
-    if (!trimmed || trimmed.length > 300) return false;
+    if (!trimmed || trimmed.length > 320) return false;
     if (DANGEROUS_SHELL_CHARS.test(trimmed)) return false;
-    try {
-        const url = new URL(trimmed);
-        return url.protocol === 'http:' || url.protocol === 'https:';
-    } catch {
-        return /^[a-zA-Z0-9._\-:\\/ ()]+$/.test(trimmed);
+    // Allow Microsoft Store / Start Menu AppsFolder launch URIs
+    if (/^shell:AppsFolder\\[a-zA-Z0-9._\-!{}:\\/ ()]+$/i.test(trimmed)) {
+        return true;
     }
+    // Check explicit http/https URLs first (new URL treats "C:\..." as protocol "c:"!)
+    if (/^https?:\/\//i.test(trimmed)) {
+        try {
+            const url = new URL(trimmed);
+            return url.protocol === 'http:' || url.protocol === 'https:';
+        } catch {
+            return false;
+        }
+    }
+    // Reject unsafe URI schemes (only allow http/https, shell:AppsFolder, ms-settings, and drive paths like C:\)
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z]:[\\/]/.test(trimmed) && !/^ms-settings:/i.test(trimmed)) {
+        return false;
+    }
+    return /^[a-zA-Z0-9._\-:\\/ ()+']+$/i.test(trimmed);
 }
 
 function runWindowsCommand(file, args, description) {
@@ -637,6 +655,156 @@ function runWindowsCommand(file, args, description) {
     execFile(file, args, { shell: false }, (error) => {
         if (error) console.error(`Command error: ${error.message}`);
     });
+}
+
+function launchWindowsTarget(target) {
+    const trimmed = target.trim();
+    if (!IS_WINDOWS) {
+        console.log(`[Simulated on ${process.platform}] launch ${trimmed}`);
+        return;
+    }
+    if (/^shell:AppsFolder\\/i.test(trimmed)) {
+        runWindowsCommand('explorer.exe', [trimmed], `launch app ${trimmed}`);
+        return;
+    }
+    if (/^[a-zA-Z]:\\.*\.exe$/i.test(trimmed)) {
+        try {
+            const child = spawn(trimmed, [], {
+                detached: true,
+                stdio: 'ignore',
+                shell: false,
+                cwd: path.dirname(trimmed)
+            });
+            child.on('error', () => {
+                runWindowsCommand('explorer.exe', [trimmed], `launch exe fallback ${trimmed}`);
+            });
+            child.unref();
+            return;
+        } catch {
+            runWindowsCommand('explorer.exe', [trimmed], `launch exe fallback ${trimmed}`);
+            return;
+        }
+    }
+    if (/^[a-zA-Z]:\\.*\.lnk$/i.test(trimmed)) {
+        runWindowsCommand('explorer.exe', [trimmed], `launch shortcut ${trimmed}`);
+        return;
+    }
+    if (/^https?:\/\//i.test(trimmed) || /^ms-settings:/i.test(trimmed)) {
+        runWindowsCommand('cmd.exe', ['/c', 'start', '', trimmed], `open ${trimmed}`);
+        return;
+    }
+    runWindowsCommand('cmd.exe', ['/c', 'start', '', trimmed], `launch ${trimmed}`);
+}
+
+function scanInstalledApps(forceRefresh = false) {
+    const now = Date.now();
+    if (!IS_WINDOWS) {
+        return Promise.resolve({
+            apps: [],
+            isWindows: false,
+            scannedAt: new Date(now).toISOString()
+        });
+    }
+    if (!forceRefresh && installedAppsCache.apps.length > 0 && now - installedAppsCache.scannedAt < APP_SCAN_CACHE_MS) {
+        return Promise.resolve({
+            apps: installedAppsCache.apps,
+            isWindows: true,
+            scannedAt: new Date(installedAppsCache.scannedAt).toISOString()
+        });
+    }
+    if (installedAppsCache.promise) {
+        return installedAppsCache.promise;
+    }
+
+    const psScript = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        '$items = New-Object System.Collections.Generic.List[object]',
+        // 1. Start Menu & Microsoft Store apps (reliable on Win10/11)
+        '$startApps = Get-StartApps',
+        'foreach ($a in $startApps) {',
+        '  $name = [string]$a.Name; $id = [string]$a.AppID',
+        '  if ($name -and $id) {',
+        '    $kind = if ($id -match "!") { "Store App" } else { "Start Menu" }',
+        '    $items.Add([PSCustomObject]@{ label = $name.Trim(); value = ("shell:AppsFolder\\" + $id.Trim()); source = $kind })',
+        '  }',
+        '}',
+        // 2. Desktop shortcuts (.lnk -> target .exe)
+        '$shell = New-Object -ComObject WScript.Shell',
+        '$dirs = @(',
+        '  [Environment]::GetFolderPath("Desktop"),',
+        '  [Environment]::GetFolderPath("CommonDesktopDirectory")',
+        ') | Where-Object { $_ -and (Test-Path $_) }',
+        'foreach ($dir in $dirs) {',
+        '  Get-ChildItem -LiteralPath $dir -Filter *.lnk | ForEach-Object {',
+        '    $sc = $shell.CreateShortcut($_.FullName)',
+        '    $target = [string]$sc.TargetPath',
+        '    if ($target -and $target.ToLower().EndsWith(".exe") -and (Test-Path -LiteralPath $target)) {',
+        '      $items.Add([PSCustomObject]@{ label = $_.BaseName.Trim(); value = $target; source = "Desktop" })',
+        '    }',
+        '  }',
+        '}',
+        '$items | ConvertTo-Json -Compress -Depth 3'
+    ].join('; ');
+
+    installedAppsCache.promise = new Promise((resolve) => {
+        execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+            { timeout: 14000, maxBuffer: 6 * 1024 * 1024, windowsHide: true },
+            (error, stdout) => {
+                installedAppsCache.promise = null;
+                if (error && !stdout) {
+                    console.error(`App scan failed: ${error.message}`);
+                    resolve({
+                        apps: installedAppsCache.apps,
+                        isWindows: true,
+                        scannedAt: installedAppsCache.scannedAt ? new Date(installedAppsCache.scannedAt).toISOString() : null,
+                        error: 'Could not scan installed Windows apps.'
+                    });
+                    return;
+                }
+                let parsed = [];
+                try {
+                    const rawText = String(stdout || '').trim();
+                    if (rawText) {
+                        const data = JSON.parse(rawText);
+                        parsed = Array.isArray(data) ? data : [data];
+                    }
+                } catch (e) {
+                    console.error(`App scan JSON parse error: ${e.message}`);
+                }
+
+                const byName = new Map();
+                for (const item of parsed) {
+                    const label = String(item?.label || '').trim().slice(0, 80);
+                    const value = String(item?.value || '').trim().slice(0, 320);
+                    const source = String(item?.source || 'PC App').trim();
+                    if (!label || !value) continue;
+                    if (APP_NOISE_RE.test(label) || APP_NOISE_RE.test(value)) continue;
+                    if (!isSafeLaunchTarget(value)) continue;
+
+                    const key = label.toLowerCase();
+                    if (!byName.has(key)) {
+                        byName.set(key, { label, value, source, category: 'installed' });
+                    }
+                }
+
+                const apps = Array.from(byName.values())
+                    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+                    .slice(0, 350);
+
+                installedAppsCache.apps = apps;
+                installedAppsCache.scannedAt = Date.now();
+                resolve({
+                    apps,
+                    isWindows: true,
+                    scannedAt: new Date(installedAppsCache.scannedAt).toISOString()
+                });
+            }
+        );
+    });
+    return installedAppsCache.promise;
 }
 
 function buildPublicDeviceList(devices) {
@@ -700,9 +868,23 @@ async function emitAdminUpdate() {
     }
 }
 
+function broadcastToAuthedDevices(eventName, data) {
+    for (const [, s] of io.sockets.sockets) {
+        if (s.data && s.data.deviceId) {
+            s.emit(eventName, data);
+        }
+    }
+}
+
+const winCtrl = createWindowsController({
+    onVolumeChange: (vol) => broadcastToAuthedDevices('volume_state', vol),
+    onPrivacyChange: (locked) => broadcastToAuthedDevices('privacy_state', { locked })
+});
+
 function buildDeviceStatePayload(info, cfg) {
     const canWake = Boolean(info.permissions.canLockSleep || info.permissions.canShutdown);
     const wol = canWake ? getWolInfo(cfg) : null;
+    const ctrlState = winCtrl.getState();
     return {
         pcName: cfg.pcName,
         device: {
@@ -717,6 +899,9 @@ function buildDeviceStatePayload(info, cfg) {
             lastKnownIp: wol.lastKnownIp,
             adapterName: wol.adapterName
         } : null,
+        privacyLocked: ctrlState.privacyLocked,
+        volume: ctrlState.volume,
+        muted: ctrlState.muted,
         sharedWorkspaces: info.permissions.canViewShared ? cfg.sharedWorkspaces : {},
         personalWorkspaces: info.workspaces || {}
     };
@@ -1455,8 +1640,8 @@ io.on('connection', (socket) => {
         const validItems = items.filter(isSafeLaunchTarget);
         validItems.forEach((item, index) => {
             setTimeout(() => {
-                runWindowsCommand('cmd.exe', ['/c', 'start', '', item.trim()], `launch ${item.trim()}`);
-            }, 800 * index);
+                launchWindowsTarget(item);
+            }, 700 * index);
         });
 
         addActivity(auth.info.name, 'workspace', `Launched ${scope} workspace "${workspaceName}" (${validItems.length} item${validItems.length === 1 ? '' : 's'})`);
@@ -1518,6 +1703,131 @@ io.on('connection', (socket) => {
         socket.emit('command_status', { success: true, scope: 'personal', message: 'Personal workspaces saved!' });
     });
 
+    socket.on('get_pc_apps', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        if (typeof cb !== 'function') return;
+
+        const isAuthedDevice = Boolean(getAuthDevice());
+        const cfg = loadConfig();
+        const isAuthedAdmin = !cfg.adminPasswordHash || isValidAdminSession(socket.data.adminSessionToken);
+        if (!isAuthedDevice && !isAuthedAdmin) {
+            cb({ ok: false, error: 'Unauthorized', apps: [] });
+            return;
+        }
+
+        const forceRefresh = Boolean(payload && typeof payload === 'object' && payload.refresh);
+        const result = await scanInstalledApps(forceRefresh);
+        cb({
+            ok: true,
+            apps: result.apps,
+            isWindows: result.isWindows,
+            scannedAt: result.scannedAt,
+            error: result.error || null
+        });
+    });
+
+    socket.on('privacy_lock', async () => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            addActivity(auth.info.name, 'denied', 'Blocked Privacy Lock (permission denied)');
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: false, message: 'Your role does not allow locking this PC.' });
+            return;
+        }
+        const res = winCtrl.lockPrivacy();
+        if (!res.ok) {
+            socket.emit('command_status', { success: false, message: res.error || 'Could not enable Privacy Lock.' });
+            return;
+        }
+        addActivity(auth.info.name, 'power', 'Enabled Privacy Lock');
+        await emitAdminUpdate();
+        socket.emit('command_status', {
+            success: true,
+            message: IS_WINDOWS ? 'Privacy Lock enabled' : 'Privacy Lock enabled (preview)'
+        });
+    });
+
+    socket.on('privacy_unlock', async () => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('verify_failed');
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            socket.emit('command_status', { success: false, message: 'Your role does not allow unlocking this PC.' });
+            return;
+        }
+        winCtrl.unlockPrivacy();
+        addActivity(auth.info.name, 'power', 'Unlocked Privacy Lock');
+        await emitAdminUpdate();
+        socket.emit('command_status', {
+            success: true,
+            message: IS_WINDOWS ? 'PC unlocked!' : 'PC unlocked (preview)'
+        });
+    });
+
+    socket.on('volume_set', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) return;
+        const level = typeof payload === 'object' ? payload?.level : payload;
+        winCtrl.setVolume(level);
+    });
+
+    socket.on('volume_mute', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) return;
+        const muted = typeof payload === 'object' && typeof payload?.muted === 'boolean' ? payload.muted : undefined;
+        winCtrl.setMute(muted);
+    });
+
+    socket.on('volume_refresh', () => {
+        const auth = getAuthDevice();
+        if (!auth) return;
+        winCtrl.refreshVolume();
+        const st = winCtrl.getState();
+        socket.emit('volume_state', { level: st.volume, muted: st.muted });
+    });
+
+    socket.on('mouse_move', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth || !payload) return;
+        winCtrl.moveMouse(payload.dx, payload.dy);
+    });
+
+    socket.on('mouse_click', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) return;
+        winCtrl.clickMouse(payload?.button || 'left');
+    });
+
+    socket.on('mouse_scroll', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth || !payload) return;
+        winCtrl.scrollMouse(payload.delta);
+    });
+
+    socket.on('keyboard_text', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth || !payload) return;
+        const ok = winCtrl.sendText(payload.text);
+        if (ok) {
+            socket.emit('command_status', {
+                success: true,
+                message: IS_WINDOWS ? 'Typed on PC' : 'Simulated typing on PC'
+            });
+        }
+    });
+
+    socket.on('keyboard_key', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth || !payload) return;
+        winCtrl.sendKey(payload.key);
+    });
+
     socket.on('disconnect', async () => {
         socketLastLaunch.delete(socket.id);
         socketLastPower.delete(socket.id);
@@ -1527,6 +1837,9 @@ io.on('connection', (socket) => {
         }
     });
 });
+
+process.on('SIGINT', () => { winCtrl.shutdown(); process.exit(0); });
+process.on('SIGTERM', () => { winCtrl.shutdown(); process.exit(0); });
 
 // Clean up expired admin sessions & stale rate limits hourly
 setInterval(() => {

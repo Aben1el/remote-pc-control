@@ -11,8 +11,8 @@ android {
         applicationId = "com.pccommand.center"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.3.0"
+        versionCode = 5
+        versionName = "2.4.0"
     }
 
     buildTypes {
@@ -40,4 +40,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("androidx.biometric:biometric:1.1.0")
 }

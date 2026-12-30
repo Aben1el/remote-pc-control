@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#050608">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=14">
+    <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
     <div class="background-glow"></div>
@@ -307,15 +307,29 @@
         <div id="admin-toast" class="toast hidden" role="status" aria-live="polite"></div>
     </div>
 
-    <!-- Quick App Picker Modal -->
+    <!-- Multi-Select PC App Picker Modal -->
     <div id="admin-app-picker-modal" class="modal hidden">
-        <div class="modal-content glass-panel">
+        <div class="modal-content picker-modal-content glass-panel">
             <div class="modal-header">
-                <h3>Quick Pick App or Site</h3>
+                <h3 id="admin-picker-title">Choose apps from PC</h3>
                 <button type="button" class="btn-close" id="admin-close-picker" aria-label="Close">&times;</button>
             </div>
-            <input type="text" id="admin-picker-search" class="text-input search-input" placeholder="Search apps or websites…">
-            <div id="admin-chips-container" class="app-chip-grid"></div>
+            <input type="text" id="admin-picker-search" class="text-input search-input" placeholder="Search PC apps, websites, or type a URL…">
+            <div id="admin-picker-tabs" class="picker-tabs" role="tablist" aria-label="App categories">
+                <button type="button" class="picker-tab active" data-filter="all" role="tab" aria-selected="true">All</button>
+                <button type="button" class="picker-tab" data-filter="installed" role="tab" aria-selected="false">On PC</button>
+                <button type="button" class="picker-tab" data-filter="web" role="tab" aria-selected="false">Websites</button>
+                <button type="button" class="picker-tab" data-filter="system" role="tab" aria-selected="false">System</button>
+            </div>
+            <div class="picker-meta-bar">
+                <span id="admin-picker-status" class="picker-status-text">Loading PC apps…</span>
+                <button type="button" id="admin-picker-rescan" class="btn-text-link picker-rescan-btn">Rescan</button>
+            </div>
+            <div id="admin-picker-list" class="picker-list"></div>
+            <div class="picker-footer">
+                <span id="admin-picker-summary" class="picker-summary">Tap apps to add them</span>
+                <button type="button" id="admin-picker-done" class="btn btn-save picker-done-btn">Done</button>
+            </div>
         </div>
     </div>
 
@@ -335,6 +349,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="admin.js?v=14"></script>
+    <script src="app-picker.js?v=15"></script>
+    <script src="admin.js?v=15"></script>
 </body>
 </html>

@@ -78,9 +78,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Picker modal
     const pickerModal = document.getElementById('admin-app-picker-modal');
+    const pickerTitle = document.getElementById('admin-picker-title');
     const pickerClose = document.getElementById('admin-close-picker');
     const pickerSearch = document.getElementById('admin-picker-search');
-    const chipsContainer = document.getElementById('admin-chips-container');
+    const pickerTabs = document.getElementById('admin-picker-tabs');
+    const pickerStatus = document.getElementById('admin-picker-status');
+    const pickerRescan = document.getElementById('admin-picker-rescan');
+    const pickerList = document.getElementById('admin-picker-list');
+    const pickerSummary = document.getElementById('admin-picker-summary');
+    const pickerDone = document.getElementById('admin-picker-done');
 
     // Confirm modal
     const confirmModal = document.getElementById('admin-confirm-modal');
@@ -89,27 +95,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const confirmOk = document.getElementById('admin-confirm-ok');
     const confirmCancel = document.getElementById('admin-confirm-cancel');
     const confirmClose = document.getElementById('admin-confirm-close');
-
-    const QUICK_APPS = [
-        { label: 'Spotify', value: 'https://open.spotify.com' },
-        { label: 'YouTube', value: 'https://www.youtube.com' },
-        { label: 'GitHub', value: 'https://github.com' },
-        { label: 'Gmail', value: 'https://mail.google.com' },
-        { label: 'Calendar', value: 'https://calendar.google.com' },
-        { label: 'Notion', value: 'https://www.notion.so' },
-        { label: 'Discord', value: 'discord' },
-        { label: 'Slack', value: 'slack' },
-        { label: 'Telegram', value: 'telegram' },
-        { label: 'Steam', value: 'steam' },
-        { label: 'VS Code', value: 'code' },
-        { label: 'Chrome', value: 'chrome' },
-        { label: 'Edge', value: 'msedge' },
-        { label: 'Explorer', value: 'explorer' },
-        { label: 'Notepad', value: 'notepad' },
-        { label: 'Terminal', value: 'wt' },
-        { label: 'Calculator', value: 'calc' },
-        { label: 'Settings', value: 'ms-settings:' }
-    ];
 
     const PERMISSION_DEFS = [
         { key: 'canViewShared', label: 'View shared workspaces' },
@@ -122,7 +107,6 @@ document.addEventListener('DOMContentLoaded', () => {
     let adminData = null;
     let draftWorkspaces = {};
     let wsDirty = false;
-    let activePickerInput = null;
     let toastTimer = null;
     let sessionToken = null;
     try {
@@ -498,25 +482,56 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ok) socket.emit('admin_unpair_all');
     });
 
-    // Shared Workspaces editor
+    // Shared Workspaces editor & Multi-select PC App Picker
+    const adminPcPicker = window.RelayAppPicker.createPickerController({
+        modal: pickerModal,
+        titleEl: pickerTitle,
+        searchInput: pickerSearch,
+        tabsContainer: pickerTabs,
+        statusEl: pickerStatus,
+        rescanBtn: pickerRescan,
+        listContainer: pickerList,
+        summaryEl: pickerSummary,
+        doneBtn: pickerDone,
+        closeBtn: pickerClose,
+        getSocket: () => socket
+    });
+
+    window.RelayAppPicker.onCatalogUpdate(() => {
+        if (document.getElementById('panel-workspaces')?.classList.contains('active')) {
+            syncWsDraft();
+            renderAdminWorkspaces();
+        }
+    });
+
     function syncWsDraft() {
         const next = {};
         adminWsContainer.querySelectorAll('.workspace-editor').forEach((editor) => {
             const nameInput = editor.querySelector('.workspace-name-input');
             const key = nameInput.value.trim() || nameInput.dataset.originalName;
             if (!key) return;
-            next[key] = Array.from(editor.querySelectorAll('.item-input')).map((i) => i.value);
+            const values = [];
+            editor.querySelectorAll('.item-list > *').forEach((row) => {
+                const customInput = row.querySelector('.item-input');
+                if (customInput) {
+                    values.push(customInput.value);
+                } else if (row.dataset && row.dataset.value) {
+                    values.push(row.dataset.value);
+                }
+            });
+            next[key] = values;
         });
         draftWorkspaces = next;
     }
 
     function renderAdminWorkspaces() {
+        adminPcPicker.preload(socket);
         adminWsContainer.innerHTML = '';
         const names = Object.keys(draftWorkspaces || {});
         if (names.length === 0) {
             const empty = document.createElement('p');
             empty.className = 'empty-state-block';
-            empty.textContent = 'No shared workspaces yet. Add one below to share it with all paired devices.';
+            empty.textContent = 'No shared workspaces yet. Add one below to choose apps installed on your PC.';
             adminWsContainer.appendChild(empty);
             return;
         }
@@ -554,31 +569,63 @@ document.addEventListener('DOMContentLoaded', () => {
             header.appendChild(deleteBtn);
             editor.appendChild(header);
 
+            const items = Array.isArray(draftWorkspaces[wsName]) ? draftWorkspaces[wsName] : [];
+            const realCount = items.filter((v) => String(v || '').trim()).length;
+            const metaLine = document.createElement('p');
+            metaLine.className = 'workspace-meta-line';
+            metaLine.textContent = realCount === 0
+                ? 'No apps selected yet'
+                : `${realCount} app${realCount === 1 ? '' : 's'} / site${realCount === 1 ? '' : 's'}`;
+            editor.appendChild(metaLine);
+
             const itemList = document.createElement('div');
             itemList.className = 'item-list';
-            (draftWorkspaces[wsName] || []).forEach((val, idx) => {
+            items.forEach((val, idx) => {
+                const trimmed = String(val || '').trim();
+                if (!trimmed) {
+                    const row = document.createElement('div');
+                    row.className = 'item-input-row';
+
+                    const input = document.createElement('input');
+                    input.type = 'text';
+                    input.className = 'item-input';
+                    input.value = '';
+                    input.placeholder = 'Website URL or C:\\path\\to\\app.exe';
+                    input.addEventListener('input', () => { wsDirty = true; });
+
+                    const rmBtn = document.createElement('button');
+                    rmBtn.type = 'button';
+                    rmBtn.className = 'btn-remove-item';
+                    rmBtn.textContent = '×';
+                    rmBtn.addEventListener('click', () => {
+                        syncWsDraft();
+                        const key = nameInput.value.trim() || nameInput.dataset.originalName;
+                        if (Array.isArray(draftWorkspaces[key])) draftWorkspaces[key].splice(idx, 1);
+                        wsDirty = true;
+                        renderAdminWorkspaces();
+                    });
+
+                    row.appendChild(input);
+                    row.appendChild(rmBtn);
+                    itemList.appendChild(row);
+                    return;
+                }
+
                 const row = document.createElement('div');
-                row.className = 'item-input-row';
+                row.className = 'workspace-app-row';
+                row.dataset.value = trimmed;
 
-                const input = document.createElement('input');
-                input.type = 'text';
-                input.className = 'item-input';
-                input.value = val;
-                input.placeholder = 'App name, URL, or .exe path…';
-                input.addEventListener('input', () => { wsDirty = true; });
-
-                const pickBtn = document.createElement('button');
-                pickBtn.type = 'button';
-                pickBtn.className = 'btn-select-app';
-                pickBtn.textContent = '+';
-                pickBtn.title = 'Quick pick app or website';
-                pickBtn.addEventListener('click', () => {
-                    activePickerInput = input;
-                    pickerSearch.value = '';
-                    renderPicker('');
-                    pickerModal.classList.remove('hidden');
-                    pickerSearch.focus();
-                });
+                const meta = window.RelayAppPicker.resolveDisplayMeta(trimmed);
+                const info = document.createElement('div');
+                info.className = 'workspace-app-info';
+                const nm = document.createElement('span');
+                nm.className = 'workspace-app-name';
+                nm.textContent = meta.label;
+                const sb = document.createElement('span');
+                sb.className = 'workspace-app-sub';
+                sb.textContent = meta.subtitle;
+                info.appendChild(nm);
+                info.appendChild(sb);
 
                 const rmBtn = document.createElement('button');
                 rmBtn.type = 'button';
@@ -592,18 +639,44 @@ document.addEventListener('DOMContentLoaded', () => {
                     renderAdminWorkspaces();
                 });
 
-                row.appendChild(input);
-                row.appendChild(pickBtn);
+                row.appendChild(window.RelayAppPicker.createIconTile(meta));
+                row.appendChild(info);
                 row.appendChild(rmBtn);
                 itemList.appendChild(row);
             });
             editor.appendChild(itemList);
 
-            const addItemBtn = document.createElement('button');
-            addItemBtn.type = 'button';
-            addItemBtn.className = 'btn-add-item';
-            addItemBtn.textContent = '+ Add App or Website';
-            addItemBtn.addEventListener('click', () => {
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'workspace-editor-actions';
+
+            const chooseBtn = document.createElement('button');
+            chooseBtn.type = 'button';
+            chooseBtn.className = 'btn-choose-pc-apps';
+            chooseBtn.textContent = 'Choose apps from PC';
+            chooseBtn.addEventListener('click', () => {
+                syncWsDraft();
+                const key = nameInput.value.trim() || wsName;
+                const current = (draftWorkspaces[key] || [])
+                    .map((v) => String(v || '').trim())
+                    .filter(Boolean);
+                adminPcPicker.open({
+                    workspaceName: key,
+                    currentItems: current,
+                    onApply: (selected) => {
+                        syncWsDraft();
+                        const targetKey = nameInput.value.trim() || key;
+                        draftWorkspaces[targetKey] = selected;
+                        wsDirty = true;
+                        renderAdminWorkspaces();
+                    }
+                });
+            });
+
+            const customBtn = document.createElement('button');
+            customBtn.type = 'button';
+            customBtn.className = 'btn-add-custom-item';
+            customBtn.textContent = '+ Custom';
+            customBtn.addEventListener('click', () => {
                 syncWsDraft();
                 const key = nameInput.value.trim() || nameInput.dataset.originalName;
                 if (!Array.isArray(draftWorkspaces[key])) draftWorkspaces[key] = [];
@@ -611,7 +684,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 wsDirty = true;
                 renderAdminWorkspaces();
             });
-            editor.appendChild(addItemBtn);
+
+            actionsRow.appendChild(chooseBtn);
+            actionsRow.appendChild(customBtn);
+            editor.appendChild(actionsRow);
             adminWsContainer.appendChild(editor);
         });
     }
@@ -624,9 +700,19 @@ document.addEventListener('DOMContentLoaded', () => {
             idx += 1;
             name = `WORKSPACE ${idx}`;
         }
-        draftWorkspaces[name] = [''];
+        draftWorkspaces[name] = [];
         wsDirty = true;
         renderAdminWorkspaces();
+        adminPcPicker.open({
+            workspaceName: name,
+            currentItems: [],
+            onApply: (selected) => {
+                syncWsDraft();
+                draftWorkspaces[name] = selected;
+                wsDirty = true;
+                renderAdminWorkspaces();
+            }
+        });
     });
 
     adminSaveWs.addEventListener('click', () => {
@@ -635,36 +721,11 @@ document.addEventListener('DOMContentLoaded', () => {
         for (const [k, items] of Object.entries(draftWorkspaces)) {
             const name = k.trim();
             if (!name) continue;
-            cleaned[name] = (items || []).map((v) => v.trim()).filter(Boolean);
+            cleaned[name] = (items || []).map((v) => String(v).trim()).filter(Boolean);
         }
         wsDirty = false;
         socket.emit('admin_save_shared_workspaces', cleaned);
     });
-
-    // Quick App Picker
-    function renderPicker(filter) {
-        const q = String(filter || '').trim().toLowerCase();
-        chipsContainer.innerHTML = '';
-        const matches = QUICK_APPS.filter(
-            (a) => !q || a.label.toLowerCase().includes(q) || a.value.toLowerCase().includes(q)
-        );
-        matches.forEach((app) => {
-            const chip = document.createElement('button');
-            chip.type = 'button';
-            chip.className = 'app-chip';
-            chip.textContent = app.label;
-            chip.addEventListener('click', () => {
-                if (activePickerInput) {
-                    activePickerInput.value = app.value;
-                    wsDirty = true;
-                }
-                pickerModal.classList.add('hidden');
-            });
-            chipsContainer.appendChild(chip);
-        });
-    }
-    pickerSearch.addEventListener('input', () => renderPicker(pickerSearch.value));
-    pickerClose.addEventListener('click', () => pickerModal.classList.add('hidden'));
 
     // Activity Log
     function renderActivityLog(entries) {

@@ -33,6 +33,8 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -833,7 +835,86 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun getVersion(): String = "2.3.0"
+        fun hasBiometricSupport(): Boolean {
+            return try {
+                val bm = BiometricManager.from(this@MainActivity)
+                val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun authenticateUnlock() {
+            runOnUiThread { showUnlockBiometricPrompt() }
+        }
+
+        @JavascriptInterface
+        fun getVersion(): String = "2.4.0"
+    }
+
+    private fun notifyWebUnlockAuth(ok: Boolean, message: String) {
+        val safeMsg = JSONObject.quote(message)
+        runOnUiThread {
+            if (webView.visibility == View.VISIBLE) {
+                webView.evaluateJavascript(
+                    "if (window.__relayOnUnlockAuth) window.__relayOnUnlockAuth($ok, $safeMsg);",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun showUnlockBiometricPrompt() {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = try {
+            BiometricManager.from(this).canAuthenticate(authenticators)
+        } catch (_: Exception) {
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED
+        }
+
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            // Device has no lock screen/biometrics configured — allow unlocking cleanly
+            notifyWebUnlockAuth(true, "")
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    vibrateDevice(22)
+                    notifyWebUnlockAuth(true, "")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    notifyWebUnlockAuth(false, if (cancelled) "Unlock cancelled" else errString.toString())
+                }
+
+                override fun onAuthenticationFailed() {
+                    super.onAuthenticationFailed()
+                    vibrateDevice(30)
+                }
+            }
+        )
+
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock PC")
+            .setSubtitle("Verify with your fingerprint or phone PIN")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+
+        prompt.authenticate(info)
     }
 
     override fun onDestroy() {

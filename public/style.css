@@ -1226,7 +1226,583 @@ body {
     margin-top: 20px;
 }
 
-/* App Picker */
+/* Privacy Lock & Fingerprint Unlock PC Pair */
+.privacy-pair {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.btn-privacy-lock,
+.btn-unlock-pc {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 13px 12px;
+    min-height: 58px;
+    text-align: left;
+}
+
+.btn-unlock-pc {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+}
+
+.btn-unlock-pc.is-locked {
+    background: var(--success);
+    border-color: var(--success);
+    color: #042110;
+}
+
+.btn-unlock-pc.is-locked .btn-sublabel {
+    color: rgba(4, 33, 16, 0.78);
+}
+
+.btn-privacy-lock.is-locked {
+    background: rgba(251, 191, 36, 0.12);
+    border-color: rgba(251, 191, 36, 0.35);
+    color: var(--warning);
+}
+
+/* Volume & Mute Card */
+.volume-readout {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.volume-readout.is-muted {
+    color: var(--danger);
+}
+
+.volume-controls-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.btn-volume-icon,
+.btn-volume-step {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--glass-border);
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    font-size: 1.15rem;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-volume-icon:hover,
+.btn-volume-step:hover {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.btn-volume-icon.is-muted {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger);
+}
+
+.volume-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    min-width: 0;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    outline: none;
+    cursor: pointer;
+}
+
+.volume-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--text-primary);
+    border: 2px solid #050608;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.volume-slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--text-primary);
+    border: 2px solid #050608;
+    cursor: pointer;
+}
+
+/* Remote Touchpad & Keyboard */
+.trackpad-surface {
+    position: relative;
+    width: 100%;
+    height: 168px;
+    border-radius: 16px;
+    background:
+        radial-gradient(circle at center, rgba(255, 255, 255, 0.06) 0, rgba(255, 255, 255, 0.06) 2px, transparent 3px),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(0, 0, 0, 0.28));
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px;
+    cursor: crosshair;
+    transition: border-color 0.15s ease;
+}
+
+.trackpad-surface.active {
+    border-color: rgba(74, 222, 128, 0.45);
+}
+
+.trackpad-surface-large {
+    flex: 1;
+    min-height: 290px;
+}
+
+.trackpad-hint {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    text-align: center;
+    pointer-events: none;
+}
+
+.trackpad-buttons-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.btn-trackpad-action {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--glass-border);
+    color: var(--text-secondary);
+    border-radius: 10px;
+    padding: 10px 6px;
+    font-size: 0.76rem;
+    font-weight: 500;
+    cursor: pointer;
+    min-height: 42px;
+    white-space: nowrap;
+}
+
+.btn-trackpad-action:active {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+}
+
+.keyboard-input-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.kb-text-input {
+    flex: 1;
+    min-width: 0;
+    padding: 11px 13px;
+}
+
+.btn-kb-send {
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--text-primary);
+    border-radius: 12px;
+    padding: 0 18px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 44px;
+    white-space: nowrap;
+}
+
+.btn-kb-send:active {
+    background: rgba(255, 255, 255, 0.18);
+}
+
+.quick-keys-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    margin-top: 8px;
+    padding-bottom: 2px;
+}
+
+.btn-quick-key {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    color: var(--text-secondary);
+    border-radius: 9px;
+    padding: 8px 12px;
+    font-size: 0.76rem;
+    font-weight: 500;
+    cursor: pointer;
+    min-height: 38px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.btn-quick-key:active {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+}
+
+.trackpad-modal-content {
+    display: flex;
+    flex-direction: column;
+    min-height: 78vh;
+    max-height: 92vh;
+}
+
+/* Scan QR CTA on Pairing Screen */
+.btn-scan-qr {
+    width: 100%;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 13px 16px;
+    margin-top: -2px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.btn-scan-qr:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: var(--glass-highlight);
+}
+
+/* Workspace Selected App Cards */
+.workspace-meta-line {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin: -6px 0 10px;
+}
+
+.workspace-app-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 10px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+}
+
+.workspace-app-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.workspace-app-name {
+    font-size: 0.87rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.workspace-app-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.workspace-editor-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.btn-choose-pc-apps {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: rgba(74, 222, 128, 0.1);
+    border: 1px solid rgba(74, 222, 128, 0.28);
+    color: var(--success);
+    padding: 11px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease;
+    min-height: 44px;
+}
+
+.btn-choose-pc-apps:hover {
+    background: rgba(74, 222, 128, 0.18);
+    border-color: rgba(74, 222, 128, 0.45);
+}
+
+.btn-add-custom-item {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--glass-border);
+    color: var(--text-secondary);
+    padding: 11px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    min-height: 44px;
+    white-space: nowrap;
+}
+
+.btn-add-custom-item:hover {
+    color: var(--text-primary);
+    border-color: var(--glass-highlight);
+}
+
+/* Multi-Select PC App Picker Modal */
+.picker-modal-content {
+    display: flex;
+    flex-direction: column;
+    max-height: 86vh;
+    overflow: hidden;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.picker-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 4px;
+    background: rgba(0, 0, 0, 0.36);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+}
+
+.picker-tab {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 500;
+    padding: 8px 6px;
+    border-radius: 9px;
+    cursor: pointer;
+    white-space: nowrap;
+    min-height: 36px;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+
+.picker-tab.active {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+}
+
+.picker-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding: 0 2px;
+    flex-shrink: 0;
+}
+
+.picker-status-text {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    min-width: 0;
+}
+
+.picker-rescan-btn {
+    padding: 4px 8px;
+    font-size: 0.76rem;
+    color: var(--success);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.picker-rescan-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    min-height: 180px;
+    max-height: 48vh;
+    padding-right: 2px;
+    flex: 1;
+}
+
+.picker-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 10px 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 13px;
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+    min-height: 56px;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.picker-row:hover {
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.16);
+}
+
+.picker-row.selected {
+    background: rgba(74, 222, 128, 0.1);
+    border-color: rgba(74, 222, 128, 0.42);
+}
+
+.picker-row-custom {
+    border-style: dashed;
+    border-color: rgba(74, 222, 128, 0.35);
+    background: rgba(74, 222, 128, 0.06);
+}
+
+.picker-icon-tile {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.picker-icon-tile.kind-web {
+    background: rgba(96, 165, 250, 0.12);
+    color: #93c5fd;
+    border-color: rgba(96, 165, 250, 0.22);
+}
+
+.picker-icon-tile.kind-system {
+    background: rgba(251, 191, 36, 0.1);
+    color: #fcd34d;
+    border-color: rgba(251, 191, 36, 0.2);
+}
+
+.picker-row-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.picker-row-name {
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.picker-row-sub {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.picker-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #042110;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.picker-row.selected .picker-check {
+    background: var(--success);
+    border-color: var(--success);
+}
+
+.picker-check.custom-plus {
+    border-color: rgba(74, 222, 128, 0.45);
+    color: var(--success);
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.picker-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--glass-border);
+    flex-shrink: 0;
+}
+
+.picker-summary {
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+}
+
+.picker-done-btn {
+    padding: 11px 20px;
+    min-height: 44px;
+    width: auto;
+    flex-shrink: 0;
+    background: var(--success);
+    color: #042110;
+    border: none;
+    font-weight: 700;
+}
+
+/* App Picker (Legacy grid fallback kept clean) */
 .app-chip-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
