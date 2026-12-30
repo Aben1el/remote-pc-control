@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -23,12 +27,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
@@ -42,14 +50,19 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: View
     private lateinit var webView: WebView
-    private lateinit var setupContainer: LinearLayout
-    private lateinit var errorContainer: LinearLayout
+    private lateinit var webProgressBar: ProgressBar
+    private lateinit var setupContainer: ScrollView
+    private lateinit var errorContainer: ScrollView
     private lateinit var serverUrlInput: EditText
     private lateinit var scanQrButton: Button
     private lateinit var connectButton: Button
     private lateinit var setupStatusText: TextView
+    private lateinit var errorTitleText: TextView
+    private lateinit var savedPcInfoChip: TextView
     private lateinit var errorDetailText: TextView
+    private lateinit var wakeProgressBar: ProgressBar
     private lateinit var wakePcButton: Button
     private lateinit var retryButton: Button
     private lateinit var errorScanQrButton: Button
@@ -59,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private val wakeExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private var currentServerUrl: String = ""
+
     @Volatile
     private var isWakePolling = false
 
@@ -69,8 +83,7 @@ class MainActivity : AppCompatActivity() {
             openScannerActivity()
         } else {
             showSetupScreen()
-            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-            setupStatusText.text = "Camera permission denied. Allow Camera in Android Settings or enter your PC address below."
+            showSetupStatus("Camera permission denied. Allow Camera in Android Settings or enter your PC address above.", isError = true)
         }
     }
 
@@ -78,8 +91,7 @@ class MainActivity : AppCompatActivity() {
         val contents = result.contents?.trim()
         if (contents.isNullOrEmpty()) {
             showSetupScreen()
-            setupStatusText.setTextColor(Color.parseColor("#A1A1AA"))
-            setupStatusText.text = "QR scan cancelled. Try again or enter your PC address below."
+            showSetupStatus("QR scan cancelled. Tap Scan QR Code or enter your PC address above.", isError = false)
             return@registerForActivityResult
         }
         val targetUrl = parseDeepLinkOrUrl(contents)
@@ -88,8 +100,7 @@ class MainActivity : AppCompatActivity() {
             serverUrlInput.setText(targetUrl)
             verifyAndConnect(targetUrl)
         } else {
-            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-            setupStatusText.text = "Scanned QR code is not a valid PC Command Center link: $contents"
+            showSetupStatus("That QR code isn't a valid Relay link.", isError = true)
         }
     }
 
@@ -98,36 +109,60 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_WOL_MAC = "wol_mac"
         private const val KEY_WOL_BROADCAST = "wol_broadcast"
+        private const val KEY_WOL_LAST_IP = "wol_last_ip"
+        private const val KEY_PC_NAME = "wol_pc_name"
         private const val DEFAULT_PORT = 3000
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
 
+        rootContainer = findViewById(R.id.rootContainer)
         webView = findViewById(R.id.remoteWebView)
+        webProgressBar = findViewById(R.id.webProgressBar)
         setupContainer = findViewById(R.id.setupContainer)
         errorContainer = findViewById(R.id.errorContainer)
         serverUrlInput = findViewById(R.id.serverUrlInput)
         scanQrButton = findViewById(R.id.scanQrButton)
         connectButton = findViewById(R.id.connectButton)
         setupStatusText = findViewById(R.id.setupStatusText)
+        errorTitleText = findViewById(R.id.errorTitleText)
+        savedPcInfoChip = findViewById(R.id.savedPcInfoChip)
         errorDetailText = findViewById(R.id.errorDetailText)
+        wakeProgressBar = findViewById(R.id.wakeProgressBar)
         wakePcButton = findViewById(R.id.wakePcButton)
         retryButton = findViewById(R.id.retryButton)
         errorScanQrButton = findViewById(R.id.errorScanQrButton)
         changeServerButton = findViewById(R.id.changeServerButton)
 
+        // Apply safe edge-to-edge padding for notches, status bar, and gesture nav bar
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
         configureWebView()
         setupBackNavigation()
 
-        scanQrButton.setOnClickListener { launchQrScanner() }
-        errorScanQrButton.setOnClickListener { launchQrScanner() }
+        scanQrButton.setOnClickListener {
+            vibrateDevice(14)
+            launchQrScanner()
+        }
+        errorScanQrButton.setOnClickListener {
+            vibrateDevice(14)
+            launchQrScanner()
+        }
         wakePcButton.setOnClickListener {
-            vibrateDevice(22)
+            vibrateDevice(24)
             triggerWakeOnLan(fromNativeErrorScreen = true)
         }
-        connectButton.setOnClickListener { verifyAndConnect(serverUrlInput.text.toString()) }
+        connectButton.setOnClickListener {
+            vibrateDevice(14)
+            verifyAndConnect(serverUrlInput.text.toString())
+        }
         serverUrlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
                 verifyAndConnect(serverUrlInput.text.toString())
@@ -138,6 +173,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         retryButton.setOnClickListener {
+            vibrateDevice(14)
+            isWakePolling = false
+            wakeProgressBar.visibility = View.GONE
             if (currentServerUrl.isNotEmpty()) {
                 loadRemote(currentServerUrl)
             } else {
@@ -145,7 +183,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        changeServerButton.setOnClickListener { showSetupScreen() }
+        changeServerButton.setOnClickListener {
+            vibrateDevice(12)
+            showSetupScreen()
+        }
 
         if (handleIncomingIntent(intent)) {
             return
@@ -165,6 +206,19 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun showSetupStatus(message: String, isError: Boolean) {
+        if (message.isBlank()) {
+            setupStatusText.visibility = View.GONE
+            setupStatusText.text = ""
+            return
+        }
+        setupStatusText.visibility = View.VISIBLE
+        setupStatusText.setTextColor(
+            Color.parseColor(if (isError) "#FF6464" else "#A1A1AA")
+        )
+        setupStatusText.text = message
     }
 
     private fun launchQrScanner() {
@@ -193,8 +247,7 @@ class MainActivity : AppCompatActivity() {
             qrScannerLauncher.launch(options)
         } catch (e: Exception) {
             showSetupScreen()
-            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-            setupStatusText.text = "Could not open QR scanner: ${e.localizedMessage ?: "Unknown error"}"
+            showSetupStatus("Could not open QR scanner: ${e.localizedMessage ?: "Unknown error"}", isError = true)
         }
     }
 
@@ -203,7 +256,7 @@ class MainActivity : AppCompatActivity() {
         if (trimmed.isEmpty()) return ""
         return try {
             val uri = Uri.parse(trimmed)
-            if (uri.scheme.equals("pccc", ignoreCase = true)) {
+            if (uri.scheme.equals("relay", ignoreCase = true) || uri.scheme.equals("pccc", ignoreCase = true)) {
                 val targetBase = uri.getQueryParameter("url")?.trim().orEmpty()
                 val code = uri.getQueryParameter("code")?.filter { it.isDigit() }?.take(6).orEmpty()
                 if (targetBase.isEmpty()) return ""
@@ -231,7 +284,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        webView.setBackgroundColor(Color.parseColor("#050507"))
+        webView.setBackgroundColor(Color.parseColor("#050608"))
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -246,10 +299,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(AndroidBridge(), "AndroidApp")
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (webView.visibility == View.VISIBLE && newProgress in 1..99) {
+                    webProgressBar.visibility = View.VISIBLE
+                } else {
+                    webProgressBar.visibility = View.GONE
+                }
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                webProgressBar.visibility = View.GONE
                 if (errorContainer.visibility != View.VISIBLE && setupContainer.visibility != View.VISIBLE) {
                     webView.visibility = View.VISIBLE
                 }
@@ -336,17 +398,18 @@ class MainActivity : AppCompatActivity() {
     private fun verifyAndConnect(rawInput: String) {
         val normalized = normalizeServerUrl(rawInput)
         if (normalized.isEmpty()) {
-            setupStatusText.text = "Enter a tunnel URL, Tailscale address, or local IP (e.g., 192.168.1.7:3000)"
+            showSetupStatus("Enter a valid address (e.g. 192.168.1.7:3000 or https://...)", isError = true)
             return
         }
 
         connectButton.isEnabled = false
+        scanQrButton.isEnabled = false
         connectButton.text = "Checking PC…"
-        setupStatusText.setTextColor(Color.parseColor("#A1A1AA"))
-        setupStatusText.text = "Testing connection to ${baseOriginOf(normalized)}…"
+        showSetupStatus("Testing connection to ${baseOriginOf(normalized)}…", isError = false)
 
         ioExecutor.execute {
-            val healthUrl = "${baseOriginOf(normalized)}/api/health"
+            val origin = baseOriginOf(normalized)
+            val healthUrl = "$origin/api/health"
             var ok = false
             var pcName = ""
             var errMsg = ""
@@ -373,16 +436,18 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 connectButton.isEnabled = true
-                connectButton.text = "Connect Manually"
+                scanQrButton.isEnabled = true
+                connectButton.text = "Connect"
                 if (ok) {
-                    val originToSave = baseOriginOf(normalized)
-                    prefs.edit().putString(KEY_SERVER_URL, originToSave).apply()
-                    currentServerUrl = originToSave
-                    setupStatusText.text = if (pcName.isNotEmpty()) "Found $pcName!" else ""
+                    prefs.edit()
+                        .putString(KEY_SERVER_URL, origin)
+                        .apply { if (pcName.isNotEmpty()) putString(KEY_PC_NAME, pcName) }
+                        .apply()
+                    currentServerUrl = origin
+                    showSetupStatus(if (pcName.isNotEmpty()) "Connected to $pcName!" else "", isError = false)
                     loadRemote(normalized)
                 } else {
-                    setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-                    setupStatusText.text = "Cannot reach PC ($errMsg). Check your URL, Tailscale, or Wi-Fi."
+                    showSetupStatus("Cannot reach PC ($errMsg). Check your Wi-Fi, Tailscale, or tunnel URL.", isError = true)
                 }
             }
         }
@@ -392,33 +457,49 @@ class MainActivity : AppCompatActivity() {
         isWakePolling = false
         setupContainer.visibility = View.GONE
         errorContainer.visibility = View.GONE
+        wakeProgressBar.visibility = View.GONE
         webView.visibility = View.VISIBLE
+        webProgressBar.visibility = View.VISIBLE
         webView.loadUrl(url)
     }
 
     private fun showSetupScreen() {
         isWakePolling = false
+        webProgressBar.visibility = View.GONE
         webView.visibility = View.GONE
         errorContainer.visibility = View.GONE
         setupContainer.visibility = View.VISIBLE
-        setupStatusText.text = ""
+        showSetupStatus("", isError = false)
         serverUrlInput.setText(currentServerUrl)
-        serverUrlInput.requestFocus()
     }
 
     private fun showErrorScreen(message: String) {
+        webProgressBar.visibility = View.GONE
         webView.visibility = View.GONE
         setupContainer.visibility = View.GONE
         errorContainer.visibility = View.VISIBLE
+        wakeProgressBar.visibility = View.GONE
+
         val savedMac = prefs.getString(KEY_WOL_MAC, "").orEmpty()
+        val savedIp = prefs.getString(KEY_WOL_LAST_IP, "").orEmpty()
+        val pcName = prefs.getString(KEY_PC_NAME, "").orEmpty()
+
         if (savedMac.isNotEmpty()) {
+            errorTitleText.text = if (pcName.isNotEmpty()) "$pcName is Asleep" else "PC is Asleep"
+            savedPcInfoChip.visibility = View.VISIBLE
+            savedPcInfoChip.text = buildString {
+                if (savedIp.isNotEmpty()) append("$savedIp  ·  ")
+                append(savedMac)
+            }
             wakePcButton.visibility = View.VISIBLE
             wakePcButton.isEnabled = true
             wakePcButton.text = "Wake PC"
-            errorDetailText.text = "$message\n\nIf your PC is asleep, tap Wake PC (uses Wake-on-LAN on your Wi-Fi: $savedMac)."
+            errorDetailText.text = "Tap Wake PC to send Wake-on-LAN packets over your Wi-Fi and reconnect automatically."
         } else {
+            errorTitleText.text = "Cannot reach PC"
+            savedPcInfoChip.visibility = View.GONE
             wakePcButton.visibility = View.GONE
-            errorDetailText.text = "$message\n\nMake sure PC Command Center is running and your tunnel URL, Tailscale, or Wi-Fi is reachable."
+            errorDetailText.text = "$message\n\nMake sure Relay is running on your PC and your Wi-Fi, Tailscale, or tunnel URL is active."
         }
     }
 
@@ -431,7 +512,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun collectBroadcastAddresses(savedBroadcast: String): Set<String> {
+    private fun findActiveWifiNetwork(): Network? {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    return net
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isOnWifi(): Boolean = findActiveWifiNetwork() != null
+
+    private fun collectWakeTargets(savedBroadcast: String, savedIp: String): Set<String> {
         val targets = linkedSetOf<String>()
         if (savedBroadcast.isNotEmpty() && savedBroadcast != "null") {
             targets.add(savedBroadcast)
@@ -449,9 +549,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         } catch (_: Exception) {
-            // Fall back to global broadcast
+            // ignore
         }
         targets.add("255.255.255.255")
+        // Unicast fallback to last known LAN IP for routers that drop broadcasts
+        if (savedIp.isNotEmpty() && savedIp.matches(Regex("""^(\d{1,3}\.){3}\d{1,3}$"""))) {
+            targets.add(savedIp)
+        }
         return targets
     }
 
@@ -497,11 +601,24 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        if (!isOnWifi()) {
+            val msg = "Turn on Wi-Fi on the same network as your PC to send Wake-on-LAN."
+            if (fromNativeErrorScreen) {
+                errorDetailText.text = msg
+            } else {
+                notifyWebWakeResult(false, msg)
+            }
+            return
+        }
+
         val savedBroadcast = prefs.getString(KEY_WOL_BROADCAST, "255.255.255.255").orEmpty()
+        val savedLastIp = prefs.getString(KEY_WOL_LAST_IP, "").orEmpty()
+
         if (fromNativeErrorScreen) {
             wakePcButton.isEnabled = false
             wakePcButton.text = "Sending Wake Signal…"
-            errorDetailText.text = "Sending Wake-on-LAN packets to $savedMac…"
+            wakeProgressBar.visibility = View.VISIBLE
+            errorDetailText.text = "Broadcasting Wake-on-LAN packets to $savedMac…"
         }
 
         isWakePolling = true
@@ -512,14 +629,31 @@ class MainActivity : AppCompatActivity() {
                 System.arraycopy(macBytes, 0, magicPacket, i * 6, 6)
             }
 
-            val targets = collectBroadcastAddresses(savedBroadcast)
+            val targets = collectWakeTargets(savedBroadcast, savedLastIp)
             val ports = intArrayOf(9, 7)
             var sentCount = 0
+
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val multicastLock = try {
+                wifiManager?.createMulticastLock("pccc_wol_lock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            val wifiNetwork = findActiveWifiNetwork()
 
             try {
                 DatagramSocket().use { socket ->
                     socket.broadcast = true
-                    repeat(3) { attempt ->
+                    try {
+                        wifiNetwork?.bindSocket(socket)
+                    } catch (_: Exception) {
+                        // Continue with default routing if bind fails
+                    }
+                    repeat(5) { attempt ->
                         for (ip in targets) {
                             val inet = try {
                                 InetAddress.getByName(ip)
@@ -531,17 +665,22 @@ class MainActivity : AppCompatActivity() {
                                     socket.send(DatagramPacket(magicPacket, magicPacket.size, inet, port))
                                     sentCount += 1
                                 } catch (_: Exception) {
-                                    // Continue sending to remaining targets
+                                    // Try remaining targets
                                 }
                             }
                         }
-                        if (attempt < 2) Thread.sleep(150)
+                        if (attempt < 4) Thread.sleep(160)
                     }
                 }
             } catch (e: Exception) {
+                try {
+                    multicastLock?.release()
+                } catch (_: Exception) {
+                }
                 isWakePolling = false
-                val err = "Wake failed (${e.localizedMessage ?: "Wi-Fi broadcast unavailable"})."
+                val err = "Wake failed (${e.localizedMessage ?: "Wi-Fi broadcast blocked"})."
                 runOnUiThread {
+                    wakeProgressBar.visibility = View.GONE
                     if (fromNativeErrorScreen) {
                         wakePcButton.isEnabled = true
                         wakePcButton.text = "Wake PC"
@@ -551,12 +690,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 return@execute
+            } finally {
+                try {
+                    if (multicastLock?.isHeld == true) multicastLock.release()
+                } catch (_: Exception) {
+                }
             }
 
             if (sentCount == 0) {
                 isWakePolling = false
-                val err = "Could not send Wake-on-LAN packet. Make sure your phone is on the same Wi-Fi."
+                val err = "Could not send wake packets. Make sure your phone is on the same Wi-Fi."
                 runOnUiThread {
+                    wakeProgressBar.visibility = View.GONE
                     if (fromNativeErrorScreen) {
                         wakePcButton.isEnabled = true
                         wakePcButton.text = "Wake PC"
@@ -571,21 +716,27 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (fromNativeErrorScreen) {
                     wakePcButton.text = "Waiting for PC…"
-                    errorDetailText.text = "Wake signal sent to $savedMac! Waiting for your PC to wake up…"
+                    errorDetailText.text = "Sent $sentCount wake packets to $savedMac. Waiting for your PC to wake up…"
                 } else {
-                    notifyWebWakeResult(true, "Wake signal sent to PC! Waiting for it to wake up…")
+                    notifyWebWakeResult(true, "Sent wake packets to $savedMac over Wi-Fi!")
                 }
             }
 
-            // Poll /api/health every 2s for up to 30s when waking from offline screen
+            // Poll /api/health every 2s for up to 36s when waking from offline screen
             if (fromNativeErrorScreen && currentServerUrl.isNotEmpty()) {
                 var woke = false
-                for (i in 0 until 15) {
+                for (attempt in 1..18) {
                     if (!isWakePolling) break
                     try {
                         Thread.sleep(2000)
                     } catch (_: InterruptedException) {
                         break
+                    }
+                    if (!isWakePolling) break
+                    runOnUiThread {
+                        if (errorContainer.visibility == View.VISIBLE && isWakePolling) {
+                            errorDetailText.text = "Waiting for PC to wake up… ($attempt/18)"
+                        }
                     }
                     if (checkServerHealthy(currentServerUrl)) {
                         woke = true
@@ -594,12 +745,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 isWakePolling = false
                 runOnUiThread {
+                    wakeProgressBar.visibility = View.GONE
                     if (woke) {
                         loadRemote(currentServerUrl)
                     } else if (errorContainer.visibility == View.VISIBLE) {
                         wakePcButton.isEnabled = true
                         wakePcButton.text = "Wake PC"
-                        errorDetailText.text = "Wake packet sent, but your PC hasn't answered yet. Check that Wake-on-LAN is enabled in BIOS and Windows Device Manager, and that your phone is on the same Wi-Fi."
+                        errorDetailText.text = "No reply yet. If your PC uses Wi-Fi, many PCs only support Wake-on-LAN over Ethernet cable—or enable Wake on LAN in BIOS and run the PowerShell WoL command in /admin → Settings."
                     }
                 }
             } else {
@@ -645,12 +797,21 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun saveWolInfo(mac: String, broadcast: String) {
+            saveWolDetails(mac, broadcast, "", "")
+        }
+
+        @JavascriptInterface
+        fun saveWolDetails(mac: String, broadcast: String, lastIp: String, pcName: String) {
             if (parseMacBytes(mac) == null) return
             val cleanMac = mac.trim().uppercase()
             val cleanBroadcast = if (broadcast.isNotBlank()) broadcast.trim() else "255.255.255.255"
             prefs.edit()
                 .putString(KEY_WOL_MAC, cleanMac)
                 .putString(KEY_WOL_BROADCAST, cleanBroadcast)
+                .putString(KEY_WOL_LAST_IP, lastIp.trim())
+                .apply {
+                    if (pcName.isNotBlank()) putString(KEY_PC_NAME, pcName.trim())
+                }
                 .apply()
         }
 
@@ -659,6 +820,7 @@ class MainActivity : AppCompatActivity() {
             prefs.edit()
                 .remove(KEY_WOL_MAC)
                 .remove(KEY_WOL_BROADCAST)
+                .remove(KEY_WOL_LAST_IP)
                 .apply()
         }
 
@@ -671,7 +833,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun getVersion(): String = "2.2.0"
+        fun getVersion(): String = "2.3.0"
     }
 
     override fun onDestroy() {

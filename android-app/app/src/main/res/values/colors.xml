@@ -1,8 +1,13 @@
 <resources>
-    <color name="bg_deep">#050507</color>
-    <color name="surface">#121216</color>
-    <color name="text_primary">#F5F5F7</color>
-    <color name="text_secondary">#A1A1AA</color>
-    <color name="danger">#FF6464</color>
-    <color name="border">#22FFFFFF</color>
+    <color name="bg_deep">#050608</color>
+    <color name="surface">#0E1118</color>
+    <color name="surface_elevated">#151A24</color>
+    <color name="text_primary">#F5F7FA</color>
+    <color name="text_secondary">#9BA3B4</color>
+    <color name="text_muted">#666E80</color>
+    <color name="accent_wake">#4ADE80</color>
+    <color name="accent_wake_dark">#042110</color>
+    <color name="danger">#FF6B6B</color>
+    <color name="border">#1CFFFFFF</color>
+    <color name="btn_tonal">#14FFFFFF</color>
 </resources>

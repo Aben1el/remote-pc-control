@@ -1,14 +1,14 @@
 {
-  "name": "PC Command Center",
-  "short_name": "Command",
+  "name": "Relay",
+  "short_name": "Relay",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#050507",
-  "theme_color": "#050507",
+  "background_color": "#050608",
+  "theme_color": "#050608",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230c0c10'/%3E%3Crect x='24' y='30' width='80' height='54' rx='10' fill='none' stroke='%23ffffff' stroke-width='6'/%3E%3Cpath d='M48 98h32M64 84v14' stroke='%23ffffff' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='64' cy='57' r='9' fill='%234ade80'/%3E%3C/svg%3E",
-      "sizes": "128x128",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Cdefs%3E%3CradialGradient id='g' cx='50%25' cy='32%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%2315231D'/%3E%3Cstop offset='100%25' stop-color='%2306070A'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='108' height='108' rx='26' fill='url(%23g)'/%3E%3Ccircle cx='54' cy='54' r='26' fill='none' stroke='%23FFFFFF' stroke-opacity='0.12' stroke-width='1.5'/%3E%3Cpath d='M65.08 39.82A18 18 0 1 1 42.92 39.82' fill='none' stroke='%23F5F7FA' stroke-width='6.4' stroke-linecap='round'/%3E%3Cpath d='M54 31V51' fill='none' stroke='%234ADE80' stroke-width='6.4' stroke-linecap='round'/%3E%3C/svg%3E",
+      "sizes": "192x192",
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }

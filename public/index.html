@@ -3,15 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>PC Command Center</title>
+    <title>Relay</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%230B0F14'/%3E%3Cpath d='M65.08 39.82A18 18 0 1 1 42.92 39.82' fill='none' stroke='%23F5F7FA' stroke-width='7' stroke-linecap='round'/%3E%3Cpath d='M54 31V51' fill='none' stroke='%234ADE80' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#050507">
+    <meta name="theme-color" content="#050608">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=11">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=14">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -19,9 +20,14 @@
     <div class="app-container">
         <!-- PAIRING SCREEN -->
         <section id="pairing-screen" class="glass-panel lock-panel">
-            <div class="lock-icon" aria-hidden="true">⌘</div>
-            <h1 id="pair-title" class="lock-title">Link to PC</h1>
-            <p id="pair-subtitle" class="lock-subtitle">Enter the 6-digit code shown on the PC Admin Dashboard.</p>
+            <div class="lock-icon" aria-hidden="true">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16.62 6.09a7.5 7.5 0 1 1-9.24 0" stroke="#F5F7FA" stroke-width="2.1"/>
+                    <path d="M12 3.2v8" stroke="#4ADE80" stroke-width="2.1"/>
+                </svg>
+            </div>
+            <h1 id="pair-title" class="lock-title">Relay</h1>
+            <p id="pair-subtitle" class="lock-subtitle">Enter the 6-digit code shown on your PC's /admin dashboard.</p>
 
             <div class="field-group">
                 <label class="field-label" for="device-name-input">Device Name</label>
@@ -78,7 +84,7 @@
             <header class="glass-panel header-panel">
                 <div class="header-content">
                     <div class="header-identity">
-                        <h1 id="pc-name-title" class="app-title">Command Center</h1>
+                        <h1 id="pc-name-title" class="app-title">Relay</h1>
                         <div class="device-meta-row">
                             <span id="device-name-label" class="app-subtitle">My Device</span>
                             <span id="device-role-label" class="role-badge">Member</span>
@@ -107,24 +113,37 @@
                     </div>
                     <div class="button-grid power-grid">
                         <button type="button" class="btn btn-power btn-sleep" data-action="sleep" data-label="Sleep" data-perm="canLockSleep">
-                            <span class="btn-glyph" aria-hidden="true">☾</span>
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                            </span>
                             <span class="btn-label">Sleep</span>
                         </button>
                         <button type="button" class="btn btn-power btn-lock" data-action="lock" data-label="Lock" data-perm="canLockSleep">
-                            <span class="btn-glyph" aria-hidden="true">🔒</span>
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                            </span>
                             <span class="btn-label">Lock</span>
                         </button>
                         <button type="button" class="btn btn-power btn-restart" data-action="restart" data-label="Restart" data-perm="canShutdown">
-                            <span class="btn-glyph" aria-hidden="true">↻</span>
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+                            </span>
                             <span class="btn-label">Restart</span>
                         </button>
                         <button type="button" class="btn btn-power btn-shutdown btn-danger-outline" data-action="shutdown" data-label="Shut Down" data-perm="canShutdown">
-                            <span class="btn-glyph" aria-hidden="true">⏻</span>
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>
+                            </span>
                             <span class="btn-label">Shut Down</span>
                         </button>
                         <button type="button" id="wake-pc-btn" class="btn btn-wake" data-perm="canLockSleep">
-                            <span class="btn-glyph" aria-hidden="true">⚡</span>
-                            <span class="btn-label">Wake PC (Wake-on-LAN)</span>
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                            </span>
+                            <span class="btn-wake-copy">
+                                <span class="btn-label">Wake PC</span>
+                                <span class="btn-sublabel">Wake-on-LAN over Wi-Fi</span>
+                            </span>
                         </button>
                     </div>
                 </section>
@@ -217,6 +236,6 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app.js?v=11"></script>
+    <script src="app.js?v=14"></script>
 </body>
 </html>

@@ -89,7 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     let state = {
-        pcName: 'Command Center',
+        pcName: 'Relay',
         pairingEnabled: true,
         device: null,
         sharedWorkspaces: {},
@@ -111,8 +111,17 @@ document.addEventListener('DOMContentLoaded', () => {
     function syncWolToAndroid(wolPayload, canWake) {
         if (!window.AndroidApp) return;
         try {
-            if (canWake && wolPayload && wolPayload.macAddress && typeof window.AndroidApp.saveWolInfo === 'function') {
-                window.AndroidApp.saveWolInfo(wolPayload.macAddress, wolPayload.broadcastIp || '255.255.255.255');
+            if (canWake && wolPayload && wolPayload.macAddress) {
+                if (typeof window.AndroidApp.saveWolDetails === 'function') {
+                    window.AndroidApp.saveWolDetails(
+                        wolPayload.macAddress,
+                        wolPayload.broadcastIp || '255.255.255.255',
+                        wolPayload.lastKnownIp || '',
+                        state.pcName || 'PC'
+                    );
+                } else if (typeof window.AndroidApp.saveWolInfo === 'function') {
+                    window.AndroidApp.saveWolInfo(wolPayload.macAddress, wolPayload.broadcastIp || '255.255.255.255');
+                }
             } else if (!canWake && typeof window.AndroidApp.clearWolInfo === 'function') {
                 window.AndroidApp.clearWolInfo();
             }
@@ -133,8 +142,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function triggerWakePc() {
         haptic(22);
-        if (hasNativeWol) {
+        if (window.AndroidApp && typeof window.AndroidApp.wakePc === 'function') {
             window.AndroidApp.wakePc();
+            return;
+        }
+        if (window.AndroidApp) {
+            showToast('Update the Android app (rebuild & reinstall from the latest android-app folder) to enable Wake-on-LAN.', true);
             return;
         }
         showToast('Wake-on-LAN requires the Android app (browsers cannot send UDP wake packets).', true);
@@ -321,7 +334,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const perms = getPerms();
         pcNameTitle.textContent = state.pcName;
-        deviceNameLabel.textContent = state.device?.name || 'My Device';
+        const rawDevName = state.device?.name || 'My Device';
+        deviceNameLabel.textContent = isAndroidApp && rawDevName === 'Android · Chrome'
+            ? 'Android App'
+            : rawDevName;
         const roleKey = state.device?.role || 'member';
         deviceRoleLabel.textContent = ROLE_LABELS[roleKey] || roleKey;
         deviceRoleLabel.className = `role-badge role-${roleKey}`;

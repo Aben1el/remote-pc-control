@@ -1,5 +1,5 @@
 @echo off
-title PC Command Center
+title Relay
 cd /d "%~dp0"
 
 if exist "dist\index.exe" (
@@ -37,7 +37,7 @@ if not exist "node_modules\qrcode" (
     call npm install
 )
 
-echo Starting PC Command Center...
+echo Starting Relay...
 echo Keep this window open while using your phone remote.
 echo.
 start "" "http://localhost:3000/admin"

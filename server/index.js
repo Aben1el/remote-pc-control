@@ -458,26 +458,39 @@ function computeBroadcastIp(ip, netmask) {
     return ipParts.map((octet, idx) => (octet | (~maskParts[idx] & 255))).join('.');
 }
 
+const VIRTUAL_ADAPTER_RE = /vethernet|wsl|hyper-v|virtual|vmware|vbox|docker|loopback|tailscale|npcap|bluetooth|pseudo|tunnel|tap-|tun/i;
+
 function getNetworkInterfaces() {
     const list = [];
     const interfaces = os.networkInterfaces();
     for (const [name, addrs] of Object.entries(interfaces)) {
+        const isVirtual = VIRTUAL_ADAPTER_RE.test(name);
         for (const iface of addrs || []) {
             if (iface.family === 'IPv4' && !iface.internal) {
                 const isTs = isTailscaleIp(iface.address);
                 const isLinkLocal = iface.address.startsWith('169.254.');
                 list.push({
                     name: isTs ? `Tailscale · ${name}` : isLinkLocal ? `Internal · ${name}` : name,
+                    rawName: name,
                     address: iface.address,
                     mac: normalizeMac(iface.mac),
                     broadcast: isTs ? null : computeBroadcastIp(iface.address, iface.netmask),
-                    isTailscale: isTs
+                    isTailscale: isTs,
+                    isVirtual: isVirtual || isTs || isLinkLocal
                 });
             }
         }
     }
     if (list.length === 0) {
-        list.push({ name: 'Localhost', address: '127.0.0.1', mac: null, broadcast: '255.255.255.255', isTailscale: false });
+        list.push({
+            name: 'Localhost',
+            rawName: 'Localhost',
+            address: '127.0.0.1',
+            mac: null,
+            broadcast: '255.255.255.255',
+            isTailscale: false,
+            isVirtual: true
+        });
     }
     return list;
 }
@@ -488,31 +501,47 @@ function getActiveIp(cfg) {
         const match = interfaces.find((i) => i.address === cfg.selectedIp);
         if (match) return match.address;
     }
-    // Prefer typical home/office LAN ranges (192.168.*, 10.*, 172.16-31.*), then Tailscale
+    // Prefer real physical LAN adapters (192.168.*, 10.*, 172.16-31.*), then any LAN, then Tailscale
+    const physicalLan = interfaces.find((i) =>
+        !i.isVirtual && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(i.address)
+    );
     const privateLan = interfaces.find((i) =>
         /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(i.address)
     );
     const tailscale = interfaces.find((i) => i.isTailscale);
-    return (privateLan || tailscale || interfaces[0]).address;
+    return (physicalLan || privateLan || tailscale || interfaces[0]).address;
 }
 
 function getWolInfo(cfg) {
     const interfaces = getNetworkInterfaces();
     const activeIp = getActiveIp(cfg);
     const activeIface = interfaces.find((i) => i.address === activeIp);
-    const lanWithMac = interfaces.find(
-        (i) => !i.isTailscale && !isUnreachableIp(i.address) && i.mac
-    );
-    const detectedMac = (activeIface && activeIface.mac) || (lanWithMac && lanWithMac.mac) || null;
-    const broadcastIp =
-        (activeIface && activeIface.broadcast) ||
-        (lanWithMac && lanWithMac.broadcast) ||
-        '255.255.255.255';
+
+    // Prefer physical Ethernet first, then physical Wi-Fi, then active interface with a real MAC
+    const physicalWithMac = interfaces.filter((i) => !i.isVirtual && i.mac);
+    const ethernetIface = physicalWithMac.find((i) => /ethernet|^eth|^en\d|\blan\b/i.test(i.rawName));
+    const wifiIface = physicalWithMac.find((i) => /wi-?fi|wlan|wireless/i.test(i.rawName));
+    const bestIface =
+        (activeIface && !activeIface.isVirtual && activeIface.mac ? activeIface : null) ||
+        ethernetIface ||
+        wifiIface ||
+        physicalWithMac[0] ||
+        activeIface;
+
+    const detectedMac = bestIface ? bestIface.mac : null;
+    const broadcastIp = (bestIface && bestIface.broadcast) || '255.255.255.255';
+    const lastKnownIp = bestIface && !isUnreachableIp(bestIface.address) && !bestIface.isTailscale
+        ? bestIface.address
+        : null;
+    const adapterName = bestIface ? bestIface.rawName : null;
     const manualMac = normalizeMac(cfg && cfg.wolMac);
+
     return {
         macAddress: manualMac || detectedMac,
         detectedMac,
         broadcastIp,
+        lastKnownIp,
+        adapterName,
         macIsManual: Boolean(manualMac)
     };
 }
@@ -682,7 +711,12 @@ function buildDeviceStatePayload(info, cfg) {
             role: info.role,
             permissions: info.permissions
         },
-        wol: wol ? { macAddress: wol.macAddress, broadcastIp: wol.broadcastIp } : null,
+        wol: wol ? {
+            macAddress: wol.macAddress,
+            broadcastIp: wol.broadcastIp,
+            lastKnownIp: wol.lastKnownIp,
+            adapterName: wol.adapterName
+        } : null,
         sharedWorkspaces: info.permissions.canViewShared ? cfg.sharedWorkspaces : {},
         personalWorkspaces: info.workspaces || {}
     };
@@ -1339,7 +1373,19 @@ io.on('connection', (socket) => {
 
         switch (normalizedAction) {
             case 'sleep':
-                runWindowsCommand('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], 'sleep');
+                // Use .NET SetSuspendState('Suspend', $false, $false) so Windows truly Sleeps
+                // instead of Hibernating/shutting down and keeps Wake-on-LAN wake events enabled.
+                runWindowsCommand(
+                    'powershell.exe',
+                    [
+                        '-NoProfile',
+                        '-NonInteractive',
+                        '-WindowStyle', 'Hidden',
+                        '-Command',
+                        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false) | Out-Null"
+                    ],
+                    'sleep (Suspend, wake events enabled)'
+                );
                 break;
             case 'shutdown':
                 runWindowsCommand('shutdown', ['/s', '/t', '0'], 'shutdown');
@@ -1497,7 +1543,7 @@ setInterval(() => {
 
 server.listen(PORT, '0.0.0.0', () => {
     const cfg = loadConfig();
-    console.log(`PC Command Center v${APP_VERSION}`);
+    console.log(`Relay v${APP_VERSION}`);
     console.log(`  PC Name:      ${cfg.pcName}`);
     console.log(`  Mobile URL:   http://${getActiveIp(cfg)}:${PORT}`);
     console.log(`  Admin Panel:  http://localhost:${PORT}/admin`);

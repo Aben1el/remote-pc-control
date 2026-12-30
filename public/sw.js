@@ -1,5 +1,5 @@
-const CACHE_NAME = 'pccc-v11';
-const SHELL_ASSETS = ['/', '/index.html', '/style.css?v=11', '/app.js?v=11', '/manifest.json'];
+const CACHE_NAME = 'relay-v14';
+const SHELL_ASSETS = ['/', '/index.html', '/style.css?v=14', '/app.js?v=14', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
     event.waitUntil(

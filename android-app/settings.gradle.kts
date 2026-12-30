@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PCCommandCenter"
+rootProject.name = "Relay"
 include(":app")

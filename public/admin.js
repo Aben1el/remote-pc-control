@@ -73,6 +73,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnAutoWolMac = document.getElementById('btn-auto-wol-mac');
     const wolBroadcastInput = document.getElementById('wol-broadcast-input');
     const btnCopyWolMac = document.getElementById('btn-copy-wol-mac');
+    const wolPsCmdInput = document.getElementById('wol-ps-cmd-input');
+    const btnCopyWolPs = document.getElementById('btn-copy-wol-ps');
 
     // Picker modal
     const pickerModal = document.getElementById('admin-app-picker-modal');
@@ -296,7 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Overview & Pairing rendering
     function renderOverview(data) {
-        pcNameHeading.textContent = data.pcName || 'PC Command Center';
+        pcNameHeading.textContent = data.pcName || 'Relay';
         envLabel.textContent = `v${data.version || '2.0'} · ${data.isWindows ? 'Windows' : 'Preview'}`;
         lockBtn.classList.toggle('hidden', !data.hasAdminPassword);
 
@@ -716,7 +718,7 @@ document.addEventListener('DOMContentLoaded', () => {
         passwordStateBadge.className = `state-chip ${data.hasAdminPassword ? 'open' : ''}`;
         btnRemovePassword.classList.toggle('hidden', !data.hasAdminPassword);
         const port = data.port || 3000;
-        firewallCmdInput.value = `netsh advfirewall firewall add rule name="PC Command Center" dir=in action=allow protocol=TCP localport=${port}`;
+        firewallCmdInput.value = `netsh advfirewall firewall add rule name="Relay" dir=in action=allow protocol=TCP localport=${port}`;
         tunnelCmdInput.value = `cloudflared tunnel --url http://localhost:${port}`;
         remoteModeBadge.textContent = data.publicUrl ? 'Remote URL' : 'Local / Adapter';
         remoteModeBadge.className = `state-chip ${data.publicUrl ? 'open' : ''}`;
@@ -725,7 +727,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (document.activeElement !== settingWolMac) {
             settingWolMac.value = wol.macAddress || '';
         }
-        wolBroadcastInput.value = wol.broadcastIp || '255.255.255.255';
+        const bcast = wol.broadcastIp || '255.255.255.255';
+        wolBroadcastInput.value = wol.adapterName ? `${wol.adapterName} · ${bcast}` : bcast;
         if (wol.macAddress) {
             wolStateBadge.textContent = wol.macIsManual ? 'Manual MAC' : 'Ready';
             wolStateBadge.className = 'state-chip open';
@@ -785,4 +788,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     btnCopyFirewall.addEventListener('click', () => copyText(firewallCmdInput, 'Firewall command'));
     btnCopyTunnel.addEventListener('click', () => copyText(tunnelCmdInput, 'Cloudflare Tunnel command'));
+    if (btnCopyWolPs) {
+        btnCopyWolPs.addEventListener('click', () => copyText(wolPsCmdInput, 'PowerShell WoL command'));
+    }
 });
