@@ -127,10 +127,23 @@
             android:textSize="14sp" />
 
         <Button
+            android:id="@+id/wakePcButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="24dp"
+            android:backgroundTint="#22C55E"
+            android:text="Wake PC"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_deep"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/retryButton"
             android:layout_width="match_parent"
             android:layout_height="50dp"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="12dp"
             android:backgroundTint="@color/text_primary"
             android:text="Retry Connection"
             android:textAllCaps="false"

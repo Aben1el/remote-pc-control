@@ -214,6 +214,7 @@ function defaultConfig() {
         embedCodeInQr: true,
         selectedIp: null,
         publicUrl: null,
+        wolMac: null,
         adminPasswordHash: null,
         sharedWorkspaces: loadLegacyWorkspaces(),
         activityLog: []
@@ -235,6 +236,7 @@ function loadConfig() {
         embedCodeInQr: typeof raw.embedCodeInQr === 'boolean' ? raw.embedCodeInQr : true,
         selectedIp: typeof raw.selectedIp === 'string' && raw.selectedIp.trim() ? raw.selectedIp.trim() : null,
         publicUrl: normalizePublicUrl(raw.publicUrl),
+        wolMac: normalizeMac(raw.wolMac),
         adminPasswordHash: typeof raw.adminPasswordHash === 'string' && raw.adminPasswordHash.includes(':') ? raw.adminPasswordHash : null,
         sharedWorkspaces: sanitizeWorkspaces(raw.sharedWorkspaces) || cloneObj(DEFAULT_SHARED_WORKSPACES),
         activityLog: Array.isArray(raw.activityLog) ? raw.activityLog.slice(0, MAX_ACTIVITY_LOG) : []
@@ -438,6 +440,24 @@ function getExternalOriginFromHeaders(headers) {
     return null;
 }
 
+function normalizeMac(raw) {
+    if (typeof raw !== 'string') return null;
+    const hex = raw.trim().replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+    if (hex.length !== 12) return null;
+    if (hex === '000000000000' || hex === 'FFFFFFFFFFFF') return null;
+    return hex.match(/.{2}/g).join(':');
+}
+
+function computeBroadcastIp(ip, netmask) {
+    if (typeof ip !== 'string' || typeof netmask !== 'string') return '255.255.255.255';
+    const ipParts = ip.split('.').map(Number);
+    const maskParts = netmask.split('.').map(Number);
+    if (ipParts.length !== 4 || maskParts.length !== 4) return '255.255.255.255';
+    if (ipParts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return '255.255.255.255';
+    if (maskParts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return '255.255.255.255';
+    return ipParts.map((octet, idx) => (octet | (~maskParts[idx] & 255))).join('.');
+}
+
 function getNetworkInterfaces() {
     const list = [];
     const interfaces = os.networkInterfaces();
@@ -449,13 +469,15 @@ function getNetworkInterfaces() {
                 list.push({
                     name: isTs ? `Tailscale · ${name}` : isLinkLocal ? `Internal · ${name}` : name,
                     address: iface.address,
+                    mac: normalizeMac(iface.mac),
+                    broadcast: isTs ? null : computeBroadcastIp(iface.address, iface.netmask),
                     isTailscale: isTs
                 });
             }
         }
     }
     if (list.length === 0) {
-        list.push({ name: 'Localhost', address: '127.0.0.1', isTailscale: false });
+        list.push({ name: 'Localhost', address: '127.0.0.1', mac: null, broadcast: '255.255.255.255', isTailscale: false });
     }
     return list;
 }
@@ -472,6 +494,27 @@ function getActiveIp(cfg) {
     );
     const tailscale = interfaces.find((i) => i.isTailscale);
     return (privateLan || tailscale || interfaces[0]).address;
+}
+
+function getWolInfo(cfg) {
+    const interfaces = getNetworkInterfaces();
+    const activeIp = getActiveIp(cfg);
+    const activeIface = interfaces.find((i) => i.address === activeIp);
+    const lanWithMac = interfaces.find(
+        (i) => !i.isTailscale && !isUnreachableIp(i.address) && i.mac
+    );
+    const detectedMac = (activeIface && activeIface.mac) || (lanWithMac && lanWithMac.mac) || null;
+    const broadcastIp =
+        (activeIface && activeIface.broadcast) ||
+        (lanWithMac && lanWithMac.broadcast) ||
+        '255.255.255.255';
+    const manualMac = normalizeMac(cfg && cfg.wolMac);
+    return {
+        macAddress: manualMac || detectedMac,
+        detectedMac,
+        broadcastIp,
+        macIsManual: Boolean(manualMac)
+    };
 }
 
 function getPairingUrl(cfg, customOrigin) {
@@ -590,6 +633,7 @@ async function buildAdminPayload(customOrigin) {
     const activeIp = getActiveIp(cfg);
     const pairUrl = getPairingUrl(cfg, customOrigin);
     const qrDataUrl = await generateQrDataUrl(pairUrl);
+    const wol = getWolInfo(cfg);
 
     return {
         pcName: cfg.pcName,
@@ -603,6 +647,7 @@ async function buildAdminPayload(customOrigin) {
         ip: activeIp,
         selectedIp: cfg.selectedIp,
         publicUrl: cfg.publicUrl,
+        wol,
         interfaces,
         pairUrl,
         qrDataUrl,
@@ -627,6 +672,8 @@ async function emitAdminUpdate() {
 }
 
 function buildDeviceStatePayload(info, cfg) {
+    const canWake = Boolean(info.permissions.canLockSleep || info.permissions.canShutdown);
+    const wol = canWake ? getWolInfo(cfg) : null;
     return {
         pcName: cfg.pcName,
         device: {
@@ -635,6 +682,7 @@ function buildDeviceStatePayload(info, cfg) {
             role: info.role,
             permissions: info.permissions
         },
+        wol: wol ? { macAddress: wol.macAddress, broadcastIp: wol.broadcastIp } : null,
         sharedWorkspaces: info.permissions.canViewShared ? cfg.sharedWorkspaces : {},
         personalWorkspaces: info.workspaces || {}
     };
@@ -951,6 +999,24 @@ io.on('connection', (socket) => {
                 }
                 cfg.publicUrl = normalized;
                 changedSummary.push(`Remote URL → ${normalized}`);
+            }
+        }
+
+        if (patch.wolMac !== undefined) {
+            if (patch.wolMac === null || String(patch.wolMac).trim() === '') {
+                cfg.wolMac = null;
+                changedSummary.push('Wake-on-LAN MAC reset to auto-detect');
+            } else {
+                const cleanedMac = normalizeMac(patch.wolMac);
+                if (!cleanedMac) {
+                    socket.emit('admin_toast', {
+                        success: false,
+                        message: 'Invalid MAC address (use format AA:BB:CC:DD:EE:FF)'
+                    });
+                    return;
+                }
+                cfg.wolMac = cleanedMac;
+                changedSummary.push(`Wake-on-LAN MAC → ${cleanedMac}`);
             }
         }
 

@@ -8,7 +8,7 @@
     <meta name="theme-color" content="#050507">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=10">
+    <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
     <div class="background-glow"></div>
@@ -246,6 +246,31 @@
                     </div>
 
                     <div class="glass-panel settings-full">
+                        <div class="section-header">
+                            <h2>Wake-on-LAN (Wake Sleeping PC)</h2>
+                            <span id="wol-state-badge" class="state-chip">Checking…</span>
+                        </div>
+                        <p class="helper-text" style="margin-bottom: 12px;">
+                            Lets paired <strong>Android app</strong> devices wake this PC from Sleep over the same Wi-Fi network (browsers can't send UDP wake packets). On Windows, turn on <strong>Wake on LAN</strong> in BIOS and in Device Manager → Network Adapter → Power Management (<em>Allow this device to wake the computer</em> + <em>Only allow a magic packet</em>).
+                        </p>
+                        <div class="field-group">
+                            <label class="field-label" for="setting-wol-mac">PC Network Adapter MAC Address (auto-detected, or override for Ethernet)</label>
+                            <div class="url-copy-row">
+                                <input type="text" id="setting-wol-mac" class="text-input mono-input" placeholder="AA:BB:CC:DD:EE:FF">
+                                <button type="button" id="btn-save-wol-mac" class="btn-save-sm">Save MAC</button>
+                                <button type="button" id="btn-auto-wol-mac" class="btn-edit">Auto</button>
+                            </div>
+                        </div>
+                        <div class="field-group" style="margin-top: 10px;">
+                            <label class="field-label" for="wol-broadcast-input">Subnet Broadcast IP</label>
+                            <div class="url-copy-row">
+                                <input type="text" id="wol-broadcast-input" class="text-input mono-input" readonly value="255.255.255.255">
+                                <button type="button" id="btn-copy-wol-mac" class="btn-edit">Copy MAC</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="glass-panel settings-full">
                         <div class="section-header"><h2>Windows Setup &amp; Firewall (Optional for Local Wi-Fi)</h2></div>
                         <p class="helper-text" style="margin-bottom: 10px;">
                             Only needed if connecting directly via local Wi-Fi IP and phones cannot reach the PC:
@@ -296,6 +321,6 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="admin.js?v=10"></script>
+    <script src="admin.js?v=11"></script>
 </body>
 </html>

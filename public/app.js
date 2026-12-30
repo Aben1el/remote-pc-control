@@ -16,7 +16,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Dashboard elements
     const mainDashboard = document.getElementById('main-dashboard');
     const offlineBanner = document.getElementById('offline-banner');
+    const bannerWakeBtn = document.getElementById('banner-wake-btn');
     const bannerReconnectBtn = document.getElementById('banner-reconnect-btn');
+    const wakePcBtn = document.getElementById('wake-pc-btn');
     const switchServerBtn = document.getElementById('switch-server-btn');
     const switchServerSep = document.getElementById('switch-server-sep');
     const pcNameTitle = document.getElementById('pc-name-title');
@@ -104,6 +106,43 @@ document.addEventListener('DOMContentLoaded', () => {
     let myToken = null;
     let isConnected = false;
     const isAndroidApp = Boolean(window.AndroidApp && typeof window.AndroidApp.changeServer === 'function');
+    const hasNativeWol = Boolean(window.AndroidApp && typeof window.AndroidApp.wakePc === 'function');
+
+    function syncWolToAndroid(wolPayload, canWake) {
+        if (!window.AndroidApp) return;
+        try {
+            if (canWake && wolPayload && wolPayload.macAddress && typeof window.AndroidApp.saveWolInfo === 'function') {
+                window.AndroidApp.saveWolInfo(wolPayload.macAddress, wolPayload.broadcastIp || '255.255.255.255');
+            } else if (!canWake && typeof window.AndroidApp.clearWolInfo === 'function') {
+                window.AndroidApp.clearWolInfo();
+            }
+        } catch {
+            // ignore bridge errors
+        }
+    }
+
+    function clearWolOnAndroid() {
+        try {
+            if (window.AndroidApp && typeof window.AndroidApp.clearWolInfo === 'function') {
+                window.AndroidApp.clearWolInfo();
+            }
+        } catch {
+            // ignore bridge errors
+        }
+    }
+
+    function triggerWakePc() {
+        haptic(22);
+        if (hasNativeWol) {
+            window.AndroidApp.wakePc();
+            return;
+        }
+        showToast('Wake-on-LAN requires the Android app (browsers cannot send UDP wake packets).', true);
+    }
+
+    window.__pcccOnWakeResult = (ok, message) => {
+        showToast(message || (ok ? 'Wake signal sent!' : 'Could not send wake signal'), !ok);
+    };
 
     function haptic(ms = 14) {
         try {
@@ -293,6 +332,9 @@ document.addEventListener('DOMContentLoaded', () => {
             state.activeScope = 'personal';
         }
 
+        const canWake = Boolean(perms.canLockSleep || perms.canShutdown);
+        syncWolToAndroid(payload.wol, canWake);
+
         updatePowerControls();
         updateWorkspaceTabs();
         renderWorkspaces();
@@ -300,12 +342,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updatePowerControls() {
         const perms = getPerms();
-        document.querySelectorAll('.power-grid .btn').forEach((btn) => {
+        document.querySelectorAll('.power-grid .btn[data-action]').forEach((btn) => {
             const permKey = btn.dataset.perm;
             const allowed = permKey ? Boolean(perms[permKey]) : false;
             btn.disabled = !isConnected || !allowed;
             btn.classList.toggle('btn-restricted', !allowed);
         });
+
+        // Wake PC stays enabled even when the PC is asleep/offline!
+        const canWake = Boolean(perms.canLockSleep || perms.canShutdown);
+        if (wakePcBtn) {
+            wakePcBtn.disabled = !canWake;
+            wakePcBtn.classList.toggle('btn-restricted', !canWake);
+        }
+        if (bannerWakeBtn) {
+            bannerWakeBtn.classList.toggle('hidden', !hasNativeWol && !canWake);
+        }
 
         if (!perms.canLockSleep && !perms.canShutdown) {
             powerHint.textContent = 'View only';
@@ -450,6 +502,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     retryConnBtn.addEventListener('click', forceReconnect);
     bannerReconnectBtn.addEventListener('click', forceReconnect);
+    if (wakePcBtn) wakePcBtn.addEventListener('click', triggerWakePc);
+    if (bannerWakeBtn) bannerWakeBtn.addEventListener('click', triggerWakePc);
     statusIndicator.addEventListener('click', () => {
         if (!isConnected) forceReconnect();
     });
@@ -590,6 +644,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     socket.on('verify_failed', () => {
         saveToken(null);
+        clearWolOnAndroid();
         state.device = null;
         showPairingScreen();
         if (pendingQrCode && state.pairingEnabled && socket.connected) {
@@ -612,6 +667,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     socket.on('device_unpaired', (data) => {
         saveToken(null);
+        clearWolOnAndroid();
         state.device = null;
         state.personalWorkspaces = {};
         showPairingScreen();
@@ -916,8 +972,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (e.key === 'Escape') closeTopModal();
     });
 
-    // Power buttons
-    document.querySelectorAll('.power-grid .btn').forEach((btn) => {
+    // Power buttons (excluding Wake PC, which has its own handler above)
+    document.querySelectorAll('.power-grid .btn[data-action]').forEach((btn) => {
         btn.addEventListener('click', async () => {
             if (!isConnected) {
                 showToast('Offline — cannot execute command', true);

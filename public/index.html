@@ -11,7 +11,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=10">
+    <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -92,8 +92,11 @@
             </header>
 
             <div id="offline-banner" class="offline-banner hidden">
-                <span>Offline — reconnecting to PC…</span>
-                <button type="button" id="banner-reconnect-btn" class="btn-retry">Retry</button>
+                <span>PC offline or asleep</span>
+                <div class="offline-banner-actions">
+                    <button type="button" id="banner-wake-btn" class="btn-retry btn-wake-sm">Wake PC</button>
+                    <button type="button" id="banner-reconnect-btn" class="btn-retry">Retry</button>
+                </div>
             </div>
 
             <main class="controls-grid">
@@ -118,6 +121,10 @@
                         <button type="button" class="btn btn-power btn-shutdown btn-danger-outline" data-action="shutdown" data-label="Shut Down" data-perm="canShutdown">
                             <span class="btn-glyph" aria-hidden="true">⏻</span>
                             <span class="btn-label">Shut Down</span>
+                        </button>
+                        <button type="button" id="wake-pc-btn" class="btn btn-wake" data-perm="canLockSleep">
+                            <span class="btn-glyph" aria-hidden="true">⚡</span>
+                            <span class="btn-label">Wake PC (Wake-on-LAN)</span>
                         </button>
                     </div>
                 </section>
@@ -210,6 +217,6 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app.js?v=10"></script>
+    <script src="app.js?v=11"></script>
 </body>
 </html>

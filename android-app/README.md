@@ -11,8 +11,9 @@ Open the `android-app` folder in **Android Studio** to build and install the nat
 - Persistent device pairing token (`domStorageEnabled`)
 - Native haptic feedback on power & workspace actions via `window.AndroidApp`
 - **Switch PC** option built into the mobile UI for multi-PC setups
+- **Wake PC (Wake-on-LAN):** Sends real UDP magic packets over Wi-Fi to wake your sleeping PC — works even from the offline **Cannot Reach PC** screen and auto-reconnects when your PC wakes up
 - Back button closes modals before exiting the app
-- Clean dark retry screen when your PC is asleep or unreachable (with a **Scan New QR Code** button)
+- Clean dark retry screen when your PC is asleep or unreachable (with **Wake PC** and **Scan New QR Code** buttons)
 
 ## How to Build in Android Studio
 1. Open **Android Studio** → **Open** → select the `android-app/` folder.

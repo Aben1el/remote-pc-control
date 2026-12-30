@@ -67,6 +67,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnClearPublicUrl = document.getElementById('btn-clear-public-url');
     const tunnelCmdInput = document.getElementById('tunnel-cmd-input');
     const btnCopyTunnel = document.getElementById('btn-copy-tunnel');
+    const wolStateBadge = document.getElementById('wol-state-badge');
+    const settingWolMac = document.getElementById('setting-wol-mac');
+    const btnSaveWolMac = document.getElementById('btn-save-wol-mac');
+    const btnAutoWolMac = document.getElementById('btn-auto-wol-mac');
+    const wolBroadcastInput = document.getElementById('wol-broadcast-input');
+    const btnCopyWolMac = document.getElementById('btn-copy-wol-mac');
 
     // Picker modal
     const pickerModal = document.getElementById('admin-app-picker-modal');
@@ -714,6 +720,19 @@ document.addEventListener('DOMContentLoaded', () => {
         tunnelCmdInput.value = `cloudflared tunnel --url http://localhost:${port}`;
         remoteModeBadge.textContent = data.publicUrl ? 'Remote URL' : 'Local / Adapter';
         remoteModeBadge.className = `state-chip ${data.publicUrl ? 'open' : ''}`;
+
+        const wol = data.wol || {};
+        if (document.activeElement !== settingWolMac) {
+            settingWolMac.value = wol.macAddress || '';
+        }
+        wolBroadcastInput.value = wol.broadcastIp || '255.255.255.255';
+        if (wol.macAddress) {
+            wolStateBadge.textContent = wol.macIsManual ? 'Manual MAC' : 'Ready';
+            wolStateBadge.className = 'state-chip open';
+        } else {
+            wolStateBadge.textContent = 'No MAC';
+            wolStateBadge.className = 'state-chip';
+        }
     }
 
     btnSaveSettings.addEventListener('click', () => {
@@ -730,6 +749,23 @@ document.addEventListener('DOMContentLoaded', () => {
     btnClearPublicUrl.addEventListener('click', () => {
         settingPublicUrl.value = '';
         socket.emit('admin_update_settings', { publicUrl: null });
+    });
+
+    btnSaveWolMac.addEventListener('click', () => {
+        socket.emit('admin_update_settings', { wolMac: settingWolMac.value.trim() || null });
+    });
+
+    btnAutoWolMac.addEventListener('click', () => {
+        settingWolMac.value = '';
+        socket.emit('admin_update_settings', { wolMac: null });
+    });
+
+    btnCopyWolMac.addEventListener('click', () => {
+        if (!settingWolMac.value.trim()) {
+            showToast('No MAC address detected yet', true);
+            return;
+        }
+        copyText(settingWolMac, 'MAC address');
     });
 
     btnSetPassword.addEventListener('click', () => {
