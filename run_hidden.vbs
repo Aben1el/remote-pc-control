@@ -12,8 +12,19 @@ ElseIf fso.FileExists(localExe) Then
     WshShell.CurrentDirectory = scriptDir
     WshShell.Run Chr(34) & localExe & Chr(34), 0, False
 Else
+    nodeCmd = "node"
+    pfNode = WshShell.ExpandEnvironmentStrings("%ProgramFiles%\nodejs\node.exe")
+    pf86Node = WshShell.ExpandEnvironmentStrings("%ProgramFiles(x86)%\nodejs\node.exe")
+    localNode = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%\Programs\nodejs\node.exe")
+    If fso.FileExists(pfNode) Then
+        nodeCmd = Chr(34) & pfNode & Chr(34)
+    ElseIf fso.FileExists(pf86Node) Then
+        nodeCmd = Chr(34) & pf86Node & Chr(34)
+    ElseIf fso.FileExists(localNode) Then
+        nodeCmd = Chr(34) & localNode & Chr(34)
+    End If
     WshShell.CurrentDirectory = scriptDir
-    WshShell.Run "cmd /c node server\index.js", 0, False
+    WshShell.Run "cmd /c " & nodeCmd & " server\index.js", 0, False
 End If
 
 Set WshShell = Nothing
