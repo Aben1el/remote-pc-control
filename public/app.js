@@ -419,7 +419,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (privacyLockBtn) privacyLockBtn.classList.toggle('is-locked', locked);
         if (unlockPcBtn) unlockPcBtn.classList.toggle('is-locked', locked);
         if (unlockPcSub) {
-            unlockPcSub.textContent = locked ? 'Tap to unlock now' : 'Fingerprint unlock';
+            unlockPcSub.textContent = locked
+                ? 'PC is locked · Tap for fingerprint'
+                : 'Opens Privacy Lock · Fingerprint';
         }
     }
 

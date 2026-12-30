@@ -67,12 +67,16 @@ public static class RelayNative {
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+    public const uint MOVE = 0x0001;
     public const uint LEFTDOWN = 0x0002;
     public const uint LEFTUP = 0x0004;
     public const uint RIGHTDOWN = 0x0008;
     public const uint RIGHTUP = 0x0010;
     public const uint WHEEL = 0x0800;
+    public const uint WM_SYSCOMMAND = 0x0112;
+    public const int SC_MONITORPOWER = 0xF170;
 
     [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IAudioEndpointVolume {
@@ -206,6 +210,10 @@ while ($true) {
                     [System.Windows.Forms.SendKeys]::SendWait([string]$msg.keys)
                 }
             }
+            'wake_display' {
+                [RelayNative]::PostMessage([IntPtr]0xffff, [RelayNative]::WM_SYSCOMMAND, [IntPtr][RelayNative]::SC_MONITORPOWER, [IntPtr](-1)) | Out-Null
+                [RelayNative]::mouse_event([RelayNative]::MOVE, 0, 0, 0, [UIntPtr]::Zero)
+            }
         }
     } catch { }
 }
@@ -272,87 +280,227 @@ while ($true) {
     }
 
     function buildPrivacyOverlayScript() {
-        // Full-screen borderless obsidian privacy lock across all monitors with local escape Ctrl+Alt+Shift+U
+        // Aesthetic OLED pure-black 12-hour Privacy Lock overlay across all monitors.
+        // Uses a single double-buffered GDI+ Paint surface with GenericTypographic metrics
+        // so the 12-hour time, AM/PM suffix, date, and Relay mark align perfectly at any DPI.
+        // Low battery: minute-aligned timer (1 repaint/min), Idle CPU priority, 2-min display sleep.
+        // Emergency local exit: Ctrl + Alt + Shift + U
         return `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class RelayOverlayNative {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public const uint WM_SYSCOMMAND = 0x0112;
+    public const int SC_MONITORPOWER = 0xF170;
+}
+
+public class RelayLockForm : System.Windows.Forms.Form {
+    public RelayLockForm() {
+        this.DoubleBuffered = true;
+        this.SetStyle(
+            System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
+            System.Windows.Forms.ControlStyles.UserPaint |
+            System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer,
+            true
+        );
+    }
+}
+"@
+
+[RelayOverlayNative]::SetProcessDPIAware() | Out-Null
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [System.Windows.Forms.Cursor]::Hide()
 
 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$form = New-Object System.Windows.Forms.Form
+$primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$px = $primary.Left - $bounds.Left
+$py = $primary.Top - $bounds.Top
+$pw = $primary.Width
+$ph = $primary.Height
+$cx = [float]($px + ($pw / 2.0))
+$cy = [float]($py + ($ph / 2.0))
+$scale = [float][Math]::Max(0.9, [Math]::Min(1.65, $ph / 1080.0))
+
+# Pick cleanest thin/light fonts installed on Windows 10/11
+$installed = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
+$clockFamily = if ($installed -contains 'Segoe UI Variable Display Light') { 'Segoe UI Variable Display Light' }
+    elseif ($installed -contains 'Segoe UI Light') { 'Segoe UI Light' }
+    else { 'Segoe UI' }
+$uiFamily = if ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' }
+    elseif ($installed -contains 'Segoe UI Semilight') { 'Segoe UI Semilight' }
+    else { 'Segoe UI' }
+
+$clockFont   = New-Object System.Drawing.Font($clockFamily, [float](96 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$ampmFont    = New-Object System.Drawing.Font($uiFamily, [float](18 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$dateFont    = New-Object System.Drawing.Font($uiFamily, [float](14.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$captionFont = New-Object System.Drawing.Font($uiFamily, [float](10.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$hintFont    = New-Object System.Drawing.Font($uiFamily, [float](9.25 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+
+$brushClock   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(244, 246, 250))
+$brushAmpm    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(142, 156, 178))
+$brushDate    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(156, 168, 188))
+$brushCaption = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(104, 118, 140))
+$brushHint    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(64, 72, 88))
+$penRing      = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(64, 74, 92), [float](1.5 * $scale))
+$penAccent    = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(74, 222, 128), [float](2.1 * $scale))
+$penAccent.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+$penAccent.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+$penDivider   = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(44, 52, 66), [float](1.0 * $scale))
+
+$sfTypo = [System.Drawing.StringFormat]::GenericTypographic.Clone()
+$sfTypo.FormatFlags = $sfTypo.FormatFlags -bor [System.Drawing.StringFormatFlags]::MeasureTrailingSpaces
+$sfCenter = New-Object System.Drawing.StringFormat
+$sfCenter.Alignment = [System.Drawing.StringAlignment]::Center
+$sfCenter.LineAlignment = [System.Drawing.StringAlignment]::Center
+
+$invariant = [System.Globalization.CultureInfo]::InvariantCulture
+$script:timeStr = ''
+$script:ampmStr = ''
+$script:dateStr = ''
+$script:displayResting = $false
+$script:lastMouse = [System.Windows.Forms.Control]::MousePosition
+
+$form = New-Object RelayLockForm
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
 $form.Location = New-Object System.Drawing.Point($bounds.Left, $bounds.Top)
 $form.Size = New-Object System.Drawing.Size($bounds.Width, $bounds.Height)
-$form.BackColor = [System.Drawing.Color]::FromArgb(5, 6, 8)
+$form.BackColor = [System.Drawing.Color]::Black
 $form.TopMost = $true
 $form.ShowInTaskbar = $false
 $form.KeyPreview = $true
 
-$primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$cx = ($primary.Left - $bounds.Left) + [int]($primary.Width / 2)
-$cy = ($primary.Top - $bounds.Top) + [int]($primary.Height / 2)
+$form.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $g.Clear([System.Drawing.Color]::Black)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
-$clock = New-Object System.Windows.Forms.Label
-$clock.Font = New-Object System.Drawing.Font('Segoe UI', 56, [System.Drawing.FontStyle]::Regular)
-$clock.ForeColor = [System.Drawing.Color]::FromArgb(245, 247, 250)
-$clock.AutoSize = $false
-$clock.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$clock.Size = New-Object System.Drawing.Size(520, 100)
-$clock.Location = New-Object System.Drawing.Point(($cx - 260), ($cy - 88))
-$clock.Text = (Get-Date).ToString('HH:mm')
-$form.Controls.Add($clock)
+    # 1. Subtle geometric Relay emblem centered above the clock
+    $emblemSize = [float](44 * $scale)
+    $emblemX = $cx - ($emblemSize / 2.0)
+    $emblemY = $cy - (168 * $scale)
+    $g.DrawEllipse($penRing, $emblemX, $emblemY, $emblemSize, $emblemSize)
+    $arcPad = $emblemSize * 0.25
+    $arcSize = $emblemSize - ($arcPad * 2.0)
+    $g.DrawArc($penAccent, ($emblemX + $arcPad), ($emblemY + $arcPad), $arcSize, $arcSize, -52, 284)
+    $g.DrawLine($penAccent, $cx, ($emblemY + ($emblemSize * 0.19)), $cx, ($emblemY + ($emblemSize * 0.45)))
 
-$title = New-Object System.Windows.Forms.Label
-$title.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Regular)
-$title.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
-$title.AutoSize = $false
-$title.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$title.Size = New-Object System.Drawing.Size(420, 34)
-$title.Location = New-Object System.Drawing.Point(($cx - 210), ($cy + 16))
-$title.Text = 'Locked with Relay'
-$form.Controls.Add($title)
+    # 2. Pixel-accurate 12-hour clock + AM/PM baseline aligned (zero hidden Label padding)
+    $timeSize = $g.MeasureString($script:timeStr, $clockFont, [System.Drawing.PointF]::Empty, $sfTypo)
+    $ampmSize = $g.MeasureString($script:ampmStr, $ampmFont, [System.Drawing.PointF]::Empty, $sfTypo)
+    $gap = [float](12 * $scale)
+    $totalW = $timeSize.Width + $gap + $ampmSize.Width
+    $startX = $cx - ($totalW / 2.0)
+    $timeY = $cy - (104 * $scale)
 
-$hint = New-Object System.Windows.Forms.Label
-$hint.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Regular)
-$hint.ForeColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
-$hint.AutoSize = $false
-$hint.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$hint.Size = New-Object System.Drawing.Size(520, 28)
-$hint.Location = New-Object System.Drawing.Point(($cx - 260), (($primary.Top - $bounds.Top) + $primary.Height - 54))
-$hint.Text = 'Unlock from your phone  ·  Emergency exit: Ctrl + Alt + Shift + U'
-$form.Controls.Add($hint)
+    $g.DrawString($script:timeStr, $clockFont, $brushClock, $startX, $timeY, $sfTypo)
 
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 5000
-$timer.Add_Tick({
-    $clock.Text = (Get-Date).ToString('HH:mm')
-    $form.TopMost = $true
-    $form.Activate()
+    # Align AM/PM cleanly near the visual baseline of the large digits
+    $clockBaseline = $timeY + ($timeSize.Height * 0.80)
+    $ampmY = $clockBaseline - ($ampmSize.Height * 0.84)
+    $g.DrawString($script:ampmStr, $ampmFont, $brushAmpm, ($startX + $timeSize.Width + $gap), $ampmY, $sfTypo)
+
+    # 3. Date line cleanly spaced below the clock
+    $dateRect = New-Object System.Drawing.RectangleF(($cx - (320 * $scale)), ($timeY + $timeSize.Height + (10 * $scale)), (640 * $scale), (32 * $scale))
+    $g.DrawString($script:dateStr, $dateFont, $brushDate, $dateRect, $sfCenter)
+
+    # 4. Crisp 1px hairline divider
+    $divY = $timeY + $timeSize.Height + (62 * $scale)
+    $divHalf = [float](28 * $scale)
+    $g.DrawLine($penDivider, ($cx - $divHalf), $divY, ($cx + $divHalf), $divY)
+
+    # 5. Calm status caption
+    $capRect = New-Object System.Drawing.RectangleF(($cx - (260 * $scale)), ($divY + (16 * $scale)), (520 * $scale), (28 * $scale))
+    $g.DrawString('Locked with Relay', $captionFont, $brushCaption, $capRect, $sfCenter)
+
+    # 6. Quiet bottom escape & power-save hint
+    $hintRect = New-Object System.Drawing.RectangleF(($cx - (420 * $scale)), ($py + $ph - (52 * $scale)), (840 * $scale), (26 * $scale))
+    $g.DrawString('Unlock from Relay on your phone  ·  Screen rests after 2 min  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
 })
-$timer.Start()
+
+$clockTimer = New-Object System.Windows.Forms.Timer
+$sleepTimer = New-Object System.Windows.Forms.Timer
+$sleepTimer.Interval = 120000
+
+function Update-Clock {
+    $now = Get-Date
+    $script:timeStr = $now.ToString('h:mm', $invariant)
+    $script:ampmStr = $now.ToString('tt', $invariant).ToUpperInvariant()
+    $script:dateStr = $now.ToString('dddd  ·  MMMM d')
+
+    # Align next repaint strictly with the next minute boundary (1 wakeup/min)
+    $msToNext = ((60 - $now.Second) * 1000) - $now.Millisecond + 180
+    if ($msToNext -lt 1000) { $msToNext = 60000 }
+    $clockTimer.Interval = $msToNext
+    $form.Invalidate()
+}
+
+function Reset-DisplayRest {
+    $sleepTimer.Stop()
+    $script:displayResting = $false
+    Update-Clock
+    $clockTimer.Start()
+    $sleepTimer.Start()
+}
+
+$clockTimer.Add_Tick({ Update-Clock })
+
+$sleepTimer.Add_Tick({
+    $sleepTimer.Stop()
+    $clockTimer.Stop()
+    $script:displayResting = $true
+    [RelayOverlayNative]::PostMessage([IntPtr]0xffff, [RelayOverlayNative]::WM_SYSCOMMAND, [IntPtr][RelayOverlayNative]::SC_MONITORPOWER, [IntPtr]2) | Out-Null
+})
 
 $form.Add_KeyDown({
     param($s, $e)
     if ($e.Control -and $e.Alt -and $e.Shift -and $e.KeyCode -eq [System.Windows.Forms.Keys]::U) {
-        $timer.Stop()
+        $clockTimer.Stop()
+        $sleepTimer.Stop()
         [System.Windows.Forms.Cursor]::Show()
         $form.Close()
     } else {
         $e.Handled = $true
+        if ($script:displayResting) { Reset-DisplayRest }
+    }
+})
+
+$form.Add_MouseMove({
+    param($s, $e)
+    $cur = [System.Windows.Forms.Control]::MousePosition
+    if ([Math]::Abs($cur.X - $script:lastMouse.X) -gt 6 -or [Math]::Abs($cur.Y - $script:lastMouse.Y) -gt 6) {
+        $script:lastMouse = $cur
+        if ($script:displayResting) { Reset-DisplayRest }
     }
 })
 
 $form.Add_FormClosing({
     param($s, $e)
-    $timer.Stop()
+    $clockTimer.Stop()
+    $sleepTimer.Stop()
     [System.Windows.Forms.Cursor]::Show()
+    $clockFont.Dispose(); $ampmFont.Dispose(); $dateFont.Dispose(); $captionFont.Dispose(); $hintFont.Dispose()
+    $brushClock.Dispose(); $brushAmpm.Dispose(); $brushDate.Dispose(); $brushCaption.Dispose(); $brushHint.Dispose()
+    $penRing.Dispose(); $penAccent.Dispose(); $penDivider.Dispose()
+    $sfTypo.Dispose(); $sfCenter.Dispose()
 })
 
 $form.Add_Shown({
+    Update-Clock
+    $clockTimer.Start()
+    $sleepTimer.Start()
     $form.Activate()
+    try {
+        [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
+    } catch { }
 })
 
 [void]$form.ShowDialog()
@@ -395,6 +543,8 @@ $form.Add_Shown({
             setPrivacyState(false);
             return { ok: true, locked: false, simulated: true };
         }
+        // Wake monitor if it went into low-power rest mode during Privacy Lock
+        sendHelperCommand({ cmd: 'wake_display' });
         if (privacyProc && !privacyProc.killed) {
             try {
                 privacyProc.kill();

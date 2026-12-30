@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=16">
+    <link rel="stylesheet" href="style.css?v=19">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -143,21 +143,21 @@
                         </button>
                         <div class="privacy-pair">
                             <button type="button" id="privacy-lock-btn" class="btn btn-privacy-lock" data-perm="canLockSleep">
-                                <span class="btn-glyph" aria-hidden="true">
+                                <span class="privacy-icon-badge privacy-icon-badge-lock" aria-hidden="true">
                                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
                                 </span>
                                 <span class="btn-wake-copy">
                                     <span class="btn-label">Privacy Lock</span>
-                                    <span class="btn-sublabel">Black screen overlay</span>
+                                    <span class="btn-sublabel privacy-sublabel">12-hour clock · Low power</span>
                                 </span>
                             </button>
                             <button type="button" id="unlock-pc-btn" class="btn btn-unlock-pc" data-perm="canLockSleep">
-                                <span class="btn-glyph" aria-hidden="true">
+                                <span class="privacy-icon-badge privacy-icon-badge-unlock" aria-hidden="true">
                                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>
                                 </span>
                                 <span class="btn-wake-copy">
                                     <span class="btn-label">Unlock PC</span>
-                                    <span id="unlock-pc-sub" class="btn-sublabel">Fingerprint unlock</span>
+                                    <span id="unlock-pc-sub" class="btn-sublabel privacy-sublabel">Opens Privacy Lock · Fingerprint</span>
                                 </span>
                             </button>
                         </div>
@@ -349,7 +349,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app-picker.js?v=16"></script>
-    <script src="app.js?v=16"></script>
+    <script src="app-picker.js?v=19"></script>
+    <script src="app.js?v=19"></script>
 </body>
 </html>
