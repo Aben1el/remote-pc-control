@@ -1,8 +1,10 @@
 package com.pccommand.center
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -24,7 +26,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
@@ -50,18 +54,34 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private var currentServerUrl: String = ""
 
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            openScannerActivity()
+        } else {
+            showSetupScreen()
+            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
+            setupStatusText.text = "Camera permission denied. Allow Camera in Android Settings or enter your PC address below."
+        }
+    }
+
     private val qrScannerLauncher = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents?.trim()
-        if (!contents.isNullOrEmpty()) {
-            val targetUrl = parseDeepLinkOrUrl(contents)
-            if (targetUrl.isNotEmpty()) {
-                serverUrlInput.setText(targetUrl)
-                verifyAndConnect(targetUrl)
-            } else {
-                showSetupScreen()
-                setupStatusText.setTextColor(Color.parseColor("#FF6464"))
-                setupStatusText.text = "That QR code isn't a valid PC Command Center link."
-            }
+        if (contents.isNullOrEmpty()) {
+            showSetupScreen()
+            setupStatusText.setTextColor(Color.parseColor("#A1A1AA"))
+            setupStatusText.text = "QR scan cancelled. Try again or enter your PC address below."
+            return@registerForActivityResult
+        }
+        val targetUrl = parseDeepLinkOrUrl(contents)
+        showSetupScreen()
+        if (targetUrl.isNotEmpty()) {
+            serverUrlInput.setText(targetUrl)
+            verifyAndConnect(targetUrl)
+        } else {
+            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
+            setupStatusText.text = "Scanned QR code is not a valid PC Command Center link: $contents"
         }
     }
 
@@ -133,14 +153,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchQrScanner() {
-        val options = ScanOptions().apply {
-            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            setPrompt("Point your camera at the QR code on /admin")
-            setBeepEnabled(false)
-            setOrientationLocked(true)
-            setBarcodeImageEnabled(false)
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            openScannerActivity()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
-        qrScannerLauncher.launch(options)
+    }
+
+    private fun openScannerActivity() {
+        try {
+            val options = ScanOptions().apply {
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("Point your camera at the QR code on /admin")
+                setCameraId(0)
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setBarcodeImageEnabled(false)
+                setTimeout(60000)
+            }
+            qrScannerLauncher.launch(options)
+        } catch (e: Exception) {
+            showSetupScreen()
+            setupStatusText.setTextColor(Color.parseColor("#FF6464"))
+            setupStatusText.text = "Could not open QR scanner: ${e.localizedMessage ?: "Unknown error"}"
+        }
     }
 
     private fun parseDeepLinkOrUrl(raw: String): String {
