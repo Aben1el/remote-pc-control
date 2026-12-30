@@ -1,8 +1,18 @@
 // Persistent Windows helper for Privacy Lock, CoreAudio Volume, and Touchpad/Keyboard input
 const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const readline = require('readline');
 
 const IS_WINDOWS = process.platform === 'win32';
+
+function writePs1(filename, content) {
+    const filePath = path.join(os.tmpdir(), filename);
+    // UTF-8 BOM ensures Windows PowerShell 5.1 reads Unicode bullets (·) cleanly
+    fs.writeFileSync(filePath, `\uFEFF${content}`, 'utf8');
+    return filePath;
+}
 
 const SENDKEY_MAP = {
     enter: '{ENTER}',
@@ -226,15 +236,23 @@ while ($true) {
 
         helperReady = false;
         try {
+            const helperPath = writePs1('relay-helper.ps1', buildHelperScript());
             helperProc = spawn(
                 'powershell.exe',
-                ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', buildHelperScript()],
-                { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
+                ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helperPath],
+                { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
             );
         } catch (err) {
-            console.error(`Windows helper failed to start: ${err.message}`);
+            console.error(`[WinHelper] failed to start: ${err.message}`);
             helperProc = null;
             return false;
+        }
+
+        if (helperProc.stderr) {
+            helperProc.stderr.on('data', (chunk) => {
+                const msg = chunk.toString().trim();
+                if (msg) console.error(`[WinHelper] ${msg}`);
+            });
         }
 
         const rl = readline.createInterface({ input: helperProc.stdout });
@@ -286,18 +304,21 @@ while ($true) {
         // Low battery: minute-aligned timer (1 repaint/min), Idle CPU priority, 2-min display sleep.
         // Emergency local exit: Ctrl + Alt + Shift + U
         return `
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
 public static class RelayOverlayNative {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     public const uint WM_SYSCOMMAND = 0x0112;
     public const int SC_MONITORPOWER = 0xF170;
+    public const int SW_SHOW = 5;
 }
 
 public class RelayLockForm : System.Windows.Forms.Form {
@@ -385,44 +406,44 @@ $form.Add_Paint({
 
     # 1. Subtle geometric Relay emblem centered above the clock
     $emblemSize = [float](44 * $scale)
-    $emblemX = $cx - ($emblemSize / 2.0)
-    $emblemY = $cy - (168 * $scale)
+    $emblemX = [float]($cx - ($emblemSize / 2.0))
+    $emblemY = [float]($cy - (168 * $scale))
     $g.DrawEllipse($penRing, $emblemX, $emblemY, $emblemSize, $emblemSize)
-    $arcPad = $emblemSize * 0.25
-    $arcSize = $emblemSize - ($arcPad * 2.0)
-    $g.DrawArc($penAccent, ($emblemX + $arcPad), ($emblemY + $arcPad), $arcSize, $arcSize, -52, 284)
-    $g.DrawLine($penAccent, $cx, ($emblemY + ($emblemSize * 0.19)), $cx, ($emblemY + ($emblemSize * 0.45)))
+    $arcPad = [float]($emblemSize * 0.25)
+    $arcSize = [float]($emblemSize - ($arcPad * 2.0))
+    $g.DrawArc($penAccent, [float]($emblemX + $arcPad), [float]($emblemY + $arcPad), $arcSize, $arcSize, [float](-52), [float]284)
+    $g.DrawLine($penAccent, [float]$cx, [float]($emblemY + ($emblemSize * 0.19)), [float]$cx, [float]($emblemY + ($emblemSize * 0.45)))
 
     # 2. Pixel-accurate 12-hour clock + AM/PM baseline aligned (zero hidden Label padding)
     $timeSize = $g.MeasureString($script:timeStr, $clockFont, [System.Drawing.PointF]::Empty, $sfTypo)
     $ampmSize = $g.MeasureString($script:ampmStr, $ampmFont, [System.Drawing.PointF]::Empty, $sfTypo)
     $gap = [float](12 * $scale)
-    $totalW = $timeSize.Width + $gap + $ampmSize.Width
-    $startX = $cx - ($totalW / 2.0)
-    $timeY = $cy - (104 * $scale)
+    $totalW = [float]($timeSize.Width + $gap + $ampmSize.Width)
+    $startX = [float]($cx - ($totalW / 2.0))
+    $timeY = [float]($cy - (104 * $scale))
 
     $g.DrawString($script:timeStr, $clockFont, $brushClock, $startX, $timeY, $sfTypo)
 
     # Align AM/PM cleanly near the visual baseline of the large digits
-    $clockBaseline = $timeY + ($timeSize.Height * 0.80)
-    $ampmY = $clockBaseline - ($ampmSize.Height * 0.84)
-    $g.DrawString($script:ampmStr, $ampmFont, $brushAmpm, ($startX + $timeSize.Width + $gap), $ampmY, $sfTypo)
+    $clockBaseline = [float]($timeY + ($timeSize.Height * 0.80))
+    $ampmY = [float]($clockBaseline - ($ampmSize.Height * 0.84))
+    $g.DrawString($script:ampmStr, $ampmFont, $brushAmpm, [float]($startX + $timeSize.Width + $gap), $ampmY, $sfTypo)
 
     # 3. Date line cleanly spaced below the clock
-    $dateRect = New-Object System.Drawing.RectangleF(($cx - (320 * $scale)), ($timeY + $timeSize.Height + (10 * $scale)), (640 * $scale), (32 * $scale))
+    $dateRect = New-Object System.Drawing.RectangleF([float]($cx - (320 * $scale)), [float]($timeY + $timeSize.Height + (10 * $scale)), [float](640 * $scale), [float](32 * $scale))
     $g.DrawString($script:dateStr, $dateFont, $brushDate, $dateRect, $sfCenter)
 
     # 4. Crisp 1px hairline divider
-    $divY = $timeY + $timeSize.Height + (62 * $scale)
+    $divY = [float]($timeY + $timeSize.Height + (62 * $scale))
     $divHalf = [float](28 * $scale)
-    $g.DrawLine($penDivider, ($cx - $divHalf), $divY, ($cx + $divHalf), $divY)
+    $g.DrawLine($penDivider, [float]($cx - $divHalf), $divY, [float]($cx + $divHalf), $divY)
 
     # 5. Calm status caption
-    $capRect = New-Object System.Drawing.RectangleF(($cx - (260 * $scale)), ($divY + (16 * $scale)), (520 * $scale), (28 * $scale))
+    $capRect = New-Object System.Drawing.RectangleF([float]($cx - (260 * $scale)), [float]($divY + (16 * $scale)), [float](520 * $scale), [float](28 * $scale))
     $g.DrawString('Locked with Relay', $captionFont, $brushCaption, $capRect, $sfCenter)
 
     # 6. Quiet bottom escape & power-save hint
-    $hintRect = New-Object System.Drawing.RectangleF(($cx - (420 * $scale)), ($py + $ph - (52 * $scale)), (840 * $scale), (26 * $scale))
+    $hintRect = New-Object System.Drawing.RectangleF([float]($cx - (420 * $scale)), [float]($py + $ph - (52 * $scale)), [float](840 * $scale), [float](26 * $scale))
     $g.DrawString('Unlock from Relay on your phone  ·  Screen rests after 2 min  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
 })
 
@@ -497,13 +518,18 @@ $form.Add_Shown({
     Update-Clock
     $clockTimer.Start()
     $sleepTimer.Start()
+    [RelayOverlayNative]::ShowWindow($form.Handle, [RelayOverlayNative]::SW_SHOW) | Out-Null
+    [RelayOverlayNative]::SetForegroundWindow($form.Handle) | Out-Null
+    $form.TopMost = $true
     $form.Activate()
     try {
         [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
     } catch { }
 })
 
-[void]$form.ShowDialog()
+Update-Clock
+$form.Show()
+[System.Windows.Forms.Application]::Run($form)
 `.trim();
     }
 
@@ -517,17 +543,28 @@ $form.Add_Shown({
             return { ok: true, locked: true };
         }
         try {
+            const scriptPath = writePs1('relay-privacy-lock.ps1', buildPrivacyOverlayScript());
             privacyProc = spawn(
                 'powershell.exe',
-                ['-STA', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', buildPrivacyOverlayScript()],
-                { stdio: 'ignore', windowsHide: true }
+                ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+                { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
             );
             setPrivacyState(true);
-            privacyProc.on('exit', () => {
+            if (privacyProc.stderr) {
+                privacyProc.stderr.on('data', (chunk) => {
+                    const msg = chunk.toString().trim();
+                    if (msg) console.error(`[PrivacyLock] ${msg}`);
+                });
+            }
+            privacyProc.on('exit', (code) => {
+                if (code && code !== 0) {
+                    console.error(`[PrivacyLock] exited with code ${code}`);
+                }
                 privacyProc = null;
                 setPrivacyState(false);
             });
-            privacyProc.on('error', () => {
+            privacyProc.on('error', (err) => {
+                console.error(`[PrivacyLock] spawn error: ${err.message}`);
                 privacyProc = null;
                 setPrivacyState(false);
             });
