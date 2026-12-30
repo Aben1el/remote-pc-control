@@ -34,17 +34,38 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center"
-            android:text="Enter your PC's HTTPS tunnel URL, Tailscale address, or local Wi-Fi IP from /admin."
+            android:text="Scan the QR code on your PC's /admin dashboard to connect automatically."
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/scanQrButton"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="24dp"
+            android:backgroundTint="@color/text_primary"
+            android:text="Scan QR Code"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_deep"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:gravity="center"
+            android:text="or enter your PC address manually"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
 
         <EditText
             android:id="@+id/serverUrlInput"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="12dp"
             android:background="@color/surface"
-            android:hint="https://my-pc.trycloudflare.com or 100.x.x.x:3000"
+            android:hint="192.168.1.7:3000 or https://my-pc.trycloudflare.com"
             android:imeOptions="actionGo"
             android:inputType="textUri"
             android:paddingStart="16dp"
@@ -56,15 +77,14 @@
 
         <Button
             android:id="@+id/connectButton"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:layout_marginTop="14dp"
-            android:backgroundTint="@color/text_primary"
-            android:text="Connect to PC"
+            android:layout_height="50dp"
+            android:layout_marginTop="12dp"
+            android:text="Connect Manually"
             android:textAllCaps="false"
-            android:textColor="@color/bg_deep"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/setupStatusText"
@@ -116,6 +136,16 @@
             android:textAllCaps="false"
             android:textColor="@color/bg_deep"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/errorScanQrButton"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="10dp"
+            android:text="Scan New QR Code"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary" />
 
         <Button
             android:id="@+id/changeServerButton"

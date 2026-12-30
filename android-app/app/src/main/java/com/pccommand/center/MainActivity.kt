@@ -2,7 +2,9 @@ package com.pccommand.center
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -23,6 +25,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -34,15 +38,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var setupContainer: LinearLayout
     private lateinit var errorContainer: LinearLayout
     private lateinit var serverUrlInput: EditText
+    private lateinit var scanQrButton: Button
     private lateinit var connectButton: Button
     private lateinit var setupStatusText: TextView
     private lateinit var errorDetailText: TextView
     private lateinit var retryButton: Button
+    private lateinit var errorScanQrButton: Button
     private lateinit var changeServerButton: Button
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private var currentServerUrl: String = ""
+
+    private val qrScannerLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents?.trim()
+        if (!contents.isNullOrEmpty()) {
+            val targetUrl = parseDeepLinkOrUrl(contents)
+            if (targetUrl.isNotEmpty()) {
+                serverUrlInput.setText(targetUrl)
+                verifyAndConnect(targetUrl)
+            } else {
+                showSetupScreen()
+                setupStatusText.setTextColor(Color.parseColor("#FF6464"))
+                setupStatusText.text = "That QR code isn't a valid PC Command Center link."
+            }
+        }
+    }
 
     companion object {
         private const val PREFS_NAME = "pccc_prefs"
@@ -58,15 +79,19 @@ class MainActivity : AppCompatActivity() {
         setupContainer = findViewById(R.id.setupContainer)
         errorContainer = findViewById(R.id.errorContainer)
         serverUrlInput = findViewById(R.id.serverUrlInput)
+        scanQrButton = findViewById(R.id.scanQrButton)
         connectButton = findViewById(R.id.connectButton)
         setupStatusText = findViewById(R.id.setupStatusText)
         errorDetailText = findViewById(R.id.errorDetailText)
         retryButton = findViewById(R.id.retryButton)
+        errorScanQrButton = findViewById(R.id.errorScanQrButton)
         changeServerButton = findViewById(R.id.changeServerButton)
 
         configureWebView()
         setupBackNavigation()
 
+        scanQrButton.setOnClickListener { launchQrScanner() }
+        errorScanQrButton.setOnClickListener { launchQrScanner() }
         connectButton.setOnClickListener { verifyAndConnect(serverUrlInput.text.toString()) }
         serverUrlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
@@ -87,6 +112,10 @@ class MainActivity : AppCompatActivity() {
 
         changeServerButton.setOnClickListener { showSetupScreen() }
 
+        if (handleIncomingIntent(intent)) {
+            return
+        }
+
         val savedUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
         if (savedUrl.isNotEmpty()) {
             currentServerUrl = savedUrl
@@ -95,6 +124,54 @@ class MainActivity : AppCompatActivity() {
         } else {
             showSetupScreen()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun launchQrScanner() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Point your camera at the QR code on /admin")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+            setBarcodeImageEnabled(false)
+        }
+        qrScannerLauncher.launch(options)
+    }
+
+    private fun parseDeepLinkOrUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            val uri = Uri.parse(trimmed)
+            if (uri.scheme.equals("pccc", ignoreCase = true)) {
+                val targetBase = uri.getQueryParameter("url")?.trim().orEmpty()
+                val code = uri.getQueryParameter("code")?.filter { it.isDigit() }?.take(6).orEmpty()
+                if (targetBase.isEmpty()) return ""
+                val normalizedBase = baseOriginOf(normalizeServerUrl(targetBase))
+                if (normalizedBase.isEmpty()) return ""
+                if (code.length == 6) "$normalizedBase/?code=$code" else normalizedBase
+            } else {
+                normalizeServerUrl(trimmed)
+            }
+        } catch (_: Exception) {
+            normalizeServerUrl(trimmed)
+        }
+    }
+
+    private fun handleIncomingIntent(incoming: Intent?): Boolean {
+        if (incoming?.action != Intent.ACTION_VIEW) return false
+        val data = incoming.dataString ?: return false
+        val targetUrl = parseDeepLinkOrUrl(data)
+        if (targetUrl.isEmpty()) return false
+        serverUrlInput.setText(targetUrl)
+        showSetupScreen()
+        verifyAndConnect(targetUrl)
+        return true
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -241,7 +318,7 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 connectButton.isEnabled = true
-                connectButton.text = "Connect to PC"
+                connectButton.text = "Connect Manually"
                 if (ok) {
                     val originToSave = baseOriginOf(normalized)
                     prefs.edit().putString(KEY_SERVER_URL, originToSave).apply()
@@ -310,7 +387,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun getVersion(): String = "2.0.0"
+        fun scanQr() {
+            runOnUiThread { launchQrScanner() }
+        }
+
+        @JavascriptInterface
+        fun getVersion(): String = "2.1.0"
     }
 
     override fun onDestroy() {
