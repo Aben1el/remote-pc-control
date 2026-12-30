@@ -213,6 +213,7 @@ function defaultConfig() {
         pairingEnabled: true,
         rotateCodeOnPair: false,
         embedCodeInQr: true,
+        autoStart: true,
         selectedIp: null,
         publicUrl: null,
         wolMac: null,
@@ -652,8 +653,92 @@ function runWindowsCommand(file, args, description) {
         console.log(`[Simulated on ${process.platform}] ${description}`);
         return;
     }
-    execFile(file, args, { shell: false }, (error) => {
+    execFile(file, args, { shell: false, windowsHide: true }, (error) => {
         if (error) console.error(`Command error: ${error.message}`);
+    });
+}
+
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+
+function getWindowsStartupShortcutPath() {
+    const appData = process.env.APPDATA || '';
+    if (!appData) return null;
+    return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Relay.lnk');
+}
+
+function getAutostartActive(cfg) {
+    if (!IS_WINDOWS) return Boolean(cfg && cfg.autoStart !== false);
+    const lnkPath = getWindowsStartupShortcutPath();
+    return Boolean(lnkPath && fs.existsSync(lnkPath));
+}
+
+function syncWindowsAutostart(enabled) {
+    if (!IS_WINDOWS) {
+        return Promise.resolve({ ok: true, enabled: Boolean(enabled), simulated: true });
+    }
+
+    // Cache exact node.exe path so run_hidden.vbs always finds it at Windows boot
+    try {
+        if (process.execPath && /node\.exe$/i.test(process.execPath)) {
+            fs.writeFileSync(path.join(PROJECT_ROOT, '.node-path'), `${process.execPath}\n`, 'utf8');
+        }
+    } catch {
+        // non-fatal
+    }
+
+    const lnkPath = getWindowsStartupShortcutPath();
+    const launcherPath = path.join(PROJECT_ROOT, 'run_hidden.vbs');
+    if (!lnkPath || !fs.existsSync(launcherPath)) {
+        return Promise.resolve({ ok: false, enabled: false });
+    }
+
+    const escapedLnk = lnkPath.replace(/'/g, "''");
+    const escapedLauncher = launcherPath.replace(/'/g, "''");
+    const escapedRoot = PROJECT_ROOT.replace(/'/g, "''");
+
+    const psLines = enabled
+        ? [
+            "$ErrorActionPreference = 'Stop'",
+            `$lnk = '${escapedLnk}'`,
+            '$dir = Split-Path -Parent $lnk',
+            'if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
+            '$sh = New-Object -ComObject WScript.Shell',
+            '$sc = $sh.CreateShortcut($lnk)',
+            "$sc.TargetPath = 'wscript.exe'",
+            `$sc.Arguments = '"${escapedLauncher}"'`,
+            `$sc.WorkingDirectory = '${escapedRoot}'`,
+            '$sc.WindowStyle = 7',
+            "$sc.Description = 'Start Relay silently when PC turns on'",
+            '$sc.Save()'
+        ]
+        : [
+            "$ErrorActionPreference = 'SilentlyContinue'",
+            `$lnk = '${escapedLnk}'`,
+            'if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }'
+        ];
+
+    const scriptPath = path.join(os.tmpdir(), 'relay-autostart.ps1');
+    try {
+        fs.writeFileSync(scriptPath, `\uFEFF${psLines.join('\n')}`, 'utf8');
+    } catch (err) {
+        console.error(`Autostart script write failed: ${err.message}`);
+        return Promise.resolve({ ok: false, enabled: Boolean(enabled) });
+    }
+
+    return new Promise((resolve) => {
+        execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+            { timeout: 8000, windowsHide: true },
+            (error) => {
+                if (error) {
+                    console.error(`Autostart update failed: ${error.message}`);
+                    resolve({ ok: false, enabled: Boolean(enabled) });
+                    return;
+                }
+                resolve({ ok: true, enabled: Boolean(enabled) });
+            }
+        );
     });
 }
 
@@ -723,7 +808,8 @@ function scanInstalledApps(forceRefresh = false) {
         // 1. Start Menu & Microsoft Store apps (reliable on Win10/11)
         '$startApps = Get-StartApps',
         'foreach ($a in $startApps) {',
-        '  $name = [string]$a.Name; $id = [string]$a.AppID',
+        '  $name = [string]$a.Name',
+        '  $id = [string]$a.AppID',
         '  if ($name -and $id) {',
         '    $kind = if ($id -match "!") { "Store App" } else { "Start Menu" }',
         '    $items.Add([PSCustomObject]@{ label = $name.Trim(); value = ("shell:AppsFolder\\" + $id.Trim()); source = $kind })',
@@ -745,12 +831,24 @@ function scanInstalledApps(forceRefresh = false) {
         '  }',
         '}',
         '$items | ConvertTo-Json -Compress -Depth 3'
-    ].join('; ');
+    ].join('\n');
+
+    const scanScriptPath = path.join(os.tmpdir(), 'relay-scan-apps.ps1');
+    try {
+        fs.writeFileSync(scanScriptPath, `\uFEFF${psScript}`, 'utf8');
+    } catch (writeErr) {
+        return Promise.resolve({
+            apps: installedAppsCache.apps,
+            isWindows: true,
+            scannedAt: installedAppsCache.scannedAt ? new Date(installedAppsCache.scannedAt).toISOString() : null,
+            error: `Could not write app scanner script: ${writeErr.message}`
+        });
+    }
 
     installedAppsCache.promise = new Promise((resolve) => {
         execFile(
             'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scanScriptPath],
             { timeout: 14000, maxBuffer: 6 * 1024 * 1024, windowsHide: true },
             (error, stdout) => {
                 installedAppsCache.promise = null;
@@ -851,6 +949,8 @@ async function buildAdminPayload(customOrigin) {
         pairingEnabled: cfg.pairingEnabled,
         rotateCodeOnPair: cfg.rotateCodeOnPair,
         embedCodeInQr: cfg.embedCodeInQr,
+        autoStart: cfg.autoStart !== false,
+        autostartActive: getAutostartActive(cfg),
         defaultRole: cfg.defaultRole,
         hasAdminPassword: Boolean(cfg.adminPasswordHash),
         devices: buildPublicDeviceList(devices),
@@ -1200,6 +1300,12 @@ io.on('connection', (socket) => {
         if (typeof patch.embedCodeInQr === 'boolean') {
             cfg.embedCodeInQr = patch.embedCodeInQr;
         }
+        let autostartChanged = false;
+        if (typeof patch.autoStart === 'boolean') {
+            cfg.autoStart = patch.autoStart;
+            autostartChanged = true;
+            changedSummary.push(`Auto-start on PC boot → ${cfg.autoStart ? 'ON' : 'OFF'}`);
+        }
         if (patch.selectedIp === null || typeof patch.selectedIp === 'string') {
             cfg.selectedIp = patch.selectedIp || null;
         }
@@ -1240,6 +1346,9 @@ io.on('connection', (socket) => {
         }
 
         saveConfig(cfg);
+        if (autostartChanged) {
+            await syncWindowsAutostart(cfg.autoStart);
+        }
         if (changedSummary.length > 0) {
             addActivity('Admin', 'settings', changedSummary.join(', '));
         }
@@ -1854,6 +1963,15 @@ setInterval(() => {
     }
 }, 60 * 60 * 1000).unref();
 
+server.on('error', (err) => {
+    if (err && err.code === 'EADDRINUSE') {
+        console.log(`Relay is already running on port ${PORT}.`);
+        process.exit(0);
+    }
+    console.error(`Server error: ${err.message}`);
+    process.exit(1);
+});
+
 server.listen(PORT, '0.0.0.0', () => {
     const cfg = loadConfig();
     console.log(`Relay v${APP_VERSION}`);
@@ -1861,4 +1979,8 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log(`  Mobile URL:   http://${getActiveIp(cfg)}:${PORT}`);
     console.log(`  Admin Panel:  http://localhost:${PORT}/admin`);
     console.log(`  Pairing Code: ${pairingCode}`);
+    // Ensure Windows auto-start is active automatically unless explicitly turned off in Admin
+    if (IS_WINDOWS && cfg.autoStart !== false) {
+        syncWindowsAutostart(true).catch(() => {});
+    }
 });

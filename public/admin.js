@@ -55,6 +55,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const settingPcName = document.getElementById('setting-pc-name');
     const settingDefaultRole = document.getElementById('setting-default-role');
     const btnSaveSettings = document.getElementById('btn-save-settings');
+    const toggleAutostart = document.getElementById('toggle-autostart');
+    const autostartStateBadge = document.getElementById('autostart-state-badge');
     const passwordStateBadge = document.getElementById('password-state-badge');
     const settingNewPassword = document.getElementById('setting-new-password');
     const btnSetPassword = document.getElementById('btn-set-password');
@@ -775,6 +777,13 @@ document.addEventListener('DOMContentLoaded', () => {
             settingPublicUrl.value = data.publicUrl || '';
         }
         settingDefaultRole.value = data.defaultRole || 'member';
+        if (toggleAutostart && autostartStateBadge) {
+            const autoEnabled = data.autoStart !== false;
+            const active = Boolean(data.autostartActive);
+            toggleAutostart.checked = autoEnabled;
+            autostartStateBadge.textContent = active ? 'Active' : (autoEnabled ? 'Pending' : 'Off');
+            autostartStateBadge.className = `state-chip ${active ? 'open' : ''}`;
+        }
         passwordStateBadge.textContent = data.hasAdminPassword ? 'Enabled' : 'Off';
         passwordStateBadge.className = `state-chip ${data.hasAdminPassword ? 'open' : ''}`;
         btnRemovePassword.classList.toggle('hidden', !data.hasAdminPassword);
@@ -805,6 +814,12 @@ document.addEventListener('DOMContentLoaded', () => {
             defaultRole: settingDefaultRole.value
         });
     });
+
+    if (toggleAutostart) {
+        toggleAutostart.addEventListener('change', () => {
+            socket.emit('admin_update_settings', { autoStart: toggleAutostart.checked });
+        });
+    }
 
     btnSavePublicUrl.addEventListener('click', () => {
         socket.emit('admin_update_settings', { publicUrl: settingPublicUrl.value.trim() || null });

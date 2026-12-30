@@ -10,10 +10,14 @@ Set shortcut = WshShell.CreateShortcut(shortcutPath)
 shortcut.TargetPath = "wscript.exe"
 shortcut.Arguments = Chr(34) & launcherPath & Chr(34)
 shortcut.WorkingDirectory = scriptDir
-shortcut.Description = "Start Relay silently on Windows sign-in"
+shortcut.WindowStyle = 7
+shortcut.Description = "Start Relay silently when PC turns on"
 shortcut.Save
 
-MsgBox "Relay has been added to Windows Startup!", 64, "Relay"
+' Also start Relay silently right now (exits cleanly if already running)
+WshShell.Run "wscript.exe " & Chr(34) & launcherPath & Chr(34), 0, False
+
+MsgBox "Relay will now open silently in the background every time your PC turns on!", 64, "Relay"
 
 Set shortcut = Nothing
 Set WshShell = Nothing

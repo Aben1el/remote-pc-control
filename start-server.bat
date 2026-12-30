@@ -37,9 +37,7 @@ if not exist "node_modules\qrcode" (
     call npm install
 )
 
-echo Starting Relay...
-echo Keep this window open while using your phone remote.
-echo.
+echo Starting Relay in the background...
 start "" "http://localhost:3000/admin"
-"%NODE_BIN%" server\index.js
-pause
+wscript.exe //nologo "%~dp0run_hidden.vbs"
+exit /b 0

@@ -298,10 +298,10 @@ while ($true) {
     }
 
     function buildPrivacyOverlayScript() {
-        // Aesthetic OLED pure-black 12-hour Privacy Lock overlay across all monitors.
-        // Uses a single double-buffered GDI+ Paint surface with GenericTypographic metrics
-        // so the 12-hour time, AM/PM suffix, date, and Relay mark align perfectly at any DPI.
-        // Low battery: minute-aligned timer (1 repaint/min), Idle CPU priority, 2-min display sleep.
+        // Minimalist Fliqlo-style 12-hour Flip Clock Privacy Lock overlay across all monitors.
+        // Pure #000000 OLED background, two rounded dark charcoal flip cards with horizontal
+        // split crease, bold condensed digits, AM/PM in the top-left of the hour card.
+        // Low battery: 1 repaint/min (minute-aligned), Idle CPU priority, 2-min display sleep.
         // Emergency local exit: Ctrl + Alt + Shift + U
         return `
 $ErrorActionPreference = 'Stop'
@@ -340,50 +340,78 @@ public class RelayLockForm : System.Windows.Forms.Form {
 
 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$px = $primary.Left - $bounds.Left
-$py = $primary.Top - $bounds.Top
-$pw = $primary.Width
-$ph = $primary.Height
+$px = [float]($primary.Left - $bounds.Left)
+$py = [float]($primary.Top - $bounds.Top)
+$pw = [float]$primary.Width
+$ph = [float]$primary.Height
 $cx = [float]($px + ($pw / 2.0))
 $cy = [float]($py + ($ph / 2.0))
-$scale = [float][Math]::Max(0.9, [Math]::Min(1.65, $ph / 1080.0))
 
-# Pick cleanest thin/light fonts installed on Windows 10/11
+# Card geometry matching classic Fliqlo flip-clock proportions
+$cardW = [float][Math]::Min($pw * 0.375, $ph * 0.62)
+$cardH = [float]($cardW * 1.03)
+if ($cardH -gt ($ph * 0.72)) {
+    $cardH = [float]($ph * 0.72)
+    $cardW = [float]($cardH / 1.03)
+}
+$cardGap = [float]($cardW * 0.085)
+$cardRadius = [float][Math]::Max(18.0, $cardW * 0.095)
+$totalClockW = [float](($cardW * 2.0) + $cardGap)
+$leftCardX = [float]($cx - ($totalClockW / 2.0))
+$rightCardX = [float]($leftCardX + $cardW + $cardGap)
+$cardY = [float]($cy - ($cardH / 2.0))
+$splitY = [float]($cardY + ($cardH / 2.0))
+$splitThickness = [float][Math]::Max(3.0, [Math]::Round($cardH * 0.011))
+
+# Pick tall, clean, bold flip-clock font installed on Windows 10/11
 $installed = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
-$clockFamily = if ($installed -contains 'Segoe UI Variable Display Light') { 'Segoe UI Variable Display Light' }
-    elseif ($installed -contains 'Segoe UI Light') { 'Segoe UI Light' }
+$digitFamily = if ($installed -contains 'Bahnschrift SemiCondensed') { 'Bahnschrift SemiCondensed' }
+    elseif ($installed -contains 'Franklin Gothic Demi Cond') { 'Franklin Gothic Demi Cond' }
+    elseif ($installed -contains 'Arial Narrow') { 'Arial Narrow' }
+    elseif ($installed -contains 'Bahnschrift') { 'Bahnschrift' }
     else { 'Segoe UI' }
-$uiFamily = if ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' }
-    elseif ($installed -contains 'Segoe UI Semilight') { 'Segoe UI Semilight' }
+$ampmFamily = if ($installed -contains 'Bahnschrift SemiCondensed') { 'Bahnschrift SemiCondensed' }
+    elseif ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' }
     else { 'Segoe UI' }
 
-$clockFont   = New-Object System.Drawing.Font($clockFamily, [float](96 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$ampmFont    = New-Object System.Drawing.Font($uiFamily, [float](18 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$dateFont    = New-Object System.Drawing.Font($uiFamily, [float](14.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$captionFont = New-Object System.Drawing.Font($uiFamily, [float](10.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$hintFont    = New-Object System.Drawing.Font($uiFamily, [float](9.25 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$digitStyle = [System.Drawing.FontStyle]::Bold
+$digitPx = [float]($cardH * 0.64)
+if ($digitFamily -eq 'Arial Narrow') { $digitPx = [float]($cardH * 0.72) }
+if ($digitFamily -eq 'Segoe UI') { $digitPx = [float]($cardH * 0.56) }
 
-$brushClock   = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(244, 246, 250))
-$brushAmpm    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(142, 156, 178))
-$brushDate    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(156, 168, 188))
-$brushCaption = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(104, 118, 140))
-$brushHint    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(64, 72, 88))
-$penRing      = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(64, 74, 92), [float](1.5 * $scale))
-$penAccent    = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(74, 222, 128), [float](2.1 * $scale))
-$penAccent.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-$penAccent.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-$penDivider   = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(44, 52, 66), [float](1.0 * $scale))
+$digitFont = New-Object System.Drawing.Font($digitFamily, $digitPx, $digitStyle, [System.Drawing.GraphicsUnit]::Pixel)
+$ampmFont  = New-Object System.Drawing.Font($ampmFamily, [float][Math]::Max(14.0, $cardH * 0.088), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+$hintFont  = New-Object System.Drawing.Font('Segoe UI', [float][Math]::Max(11.0, $ph * 0.013), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
 
-$sfTypo = [System.Drawing.StringFormat]::GenericTypographic.Clone()
-$sfTypo.FormatFlags = $sfTypo.FormatFlags -bor [System.Drawing.StringFormatFlags]::MeasureTrailingSpaces
-$sfCenter = New-Object System.Drawing.StringFormat
+$brushCard  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(11, 12, 13))
+$brushDigit = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(204, 206, 208))
+$brushSplit = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
+$brushHint  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(34, 37, 42))
+
+$sfCenter = New-Object System.Drawing.StringFormat([System.Drawing.StringFormat]::GenericTypographic)
 $sfCenter.Alignment = [System.Drawing.StringAlignment]::Center
 $sfCenter.LineAlignment = [System.Drawing.StringAlignment]::Center
+$sfTypo = [System.Drawing.StringFormat]::GenericTypographic.Clone()
+
+function New-RoundedRectPath {
+    param([float]$x, [float]$y, [float]$w, [float]$h, [float]$r)
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [float]($r * 2.0)
+    $path.AddArc($x, $y, $d, $d, [float]180, [float]90)
+    $path.AddArc([float]($x + $w - $d), $y, $d, $d, [float]270, [float]90)
+    $path.AddArc([float]($x + $w - $d), [float]($y + $h - $d), $d, $d, [float]0, [float]90)
+    $path.AddArc($x, [float]($y + $h - $d), $d, $d, [float]90, [float]90)
+    $path.CloseFigure()
+    return $path
+}
+
+$leftCardPath = New-RoundedRectPath -x $leftCardX -y $cardY -w $cardW -h $cardH -r $cardRadius
+$rightCardPath = New-RoundedRectPath -x $rightCardX -y $cardY -w $cardW -h $cardH -r $cardRadius
 
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
-$script:timeStr = ''
+$script:hourStr = ''
+$script:minStr = ''
 $script:ampmStr = ''
-$script:dateStr = ''
 $script:displayResting = $false
 $script:lastMouse = [System.Windows.Forms.Control]::MousePosition
 
@@ -404,47 +432,31 @@ $form.Add_Paint({
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
-    # 1. Subtle geometric Relay emblem centered above the clock
-    $emblemSize = [float](44 * $scale)
-    $emblemX = [float]($cx - ($emblemSize / 2.0))
-    $emblemY = [float]($cy - (168 * $scale))
-    $g.DrawEllipse($penRing, $emblemX, $emblemY, $emblemSize, $emblemSize)
-    $arcPad = [float]($emblemSize * 0.25)
-    $arcSize = [float]($emblemSize - ($arcPad * 2.0))
-    $g.DrawArc($penAccent, [float]($emblemX + $arcPad), [float]($emblemY + $arcPad), $arcSize, $arcSize, [float](-52), [float]284)
-    $g.DrawLine($penAccent, [float]$cx, [float]($emblemY + ($emblemSize * 0.19)), [float]$cx, [float]($emblemY + ($emblemSize * 0.45)))
+    # Draw left & right charcoal flip cards
+    $g.FillPath($brushCard, $leftCardPath)
+    $g.FillPath($brushCard, $rightCardPath)
 
-    # 2. Pixel-accurate 12-hour clock + AM/PM baseline aligned (zero hidden Label padding)
-    $timeSize = $g.MeasureString($script:timeStr, $clockFont, [System.Drawing.PointF]::Empty, $sfTypo)
-    $ampmSize = $g.MeasureString($script:ampmStr, $ampmFont, [System.Drawing.PointF]::Empty, $sfTypo)
-    $gap = [float](12 * $scale)
-    $totalW = [float]($timeSize.Width + $gap + $ampmSize.Width)
-    $startX = [float]($cx - ($totalW / 2.0))
-    $timeY = [float]($cy - (104 * $scale))
+    # Slight optical nudge so bold numerals center perfectly across the flip crease
+    $numOffsetY = [float]($cardH * 0.025)
+    $leftRect = New-Object System.Drawing.RectangleF($leftCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
+    $rightRect = New-Object System.Drawing.RectangleF($rightCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
 
-    $g.DrawString($script:timeStr, $clockFont, $brushClock, $startX, $timeY, $sfTypo)
+    # Shift single-digit hours slightly right only when AM/PM badge is present? Keep pure centered for symmetry
+    $g.DrawString($script:hourStr, $digitFont, $brushDigit, $leftRect, $sfCenter)
+    $g.DrawString($script:minStr, $digitFont, $brushDigit, $rightRect, $sfCenter)
 
-    # Align AM/PM cleanly near the visual baseline of the large digits
-    $clockBaseline = [float]($timeY + ($timeSize.Height * 0.80))
-    $ampmY = [float]($clockBaseline - ($ampmSize.Height * 0.84))
-    $g.DrawString($script:ampmStr, $ampmFont, $brushAmpm, [float]($startX + $timeSize.Width + $gap), $ampmY, $sfTypo)
+    # AM / PM tucked crisply in top-left corner of hour card
+    $ampmX = [float]($leftCardX + ($cardW * 0.068))
+    $ampmY = [float]($cardY + ($cardH * 0.095))
+    $g.DrawString($script:ampmStr, $ampmFont, $brushDigit, $ampmX, $ampmY, $sfTypo)
 
-    # 3. Date line cleanly spaced below the clock
-    $dateRect = New-Object System.Drawing.RectangleF([float]($cx - (320 * $scale)), [float]($timeY + $timeSize.Height + (10 * $scale)), [float](640 * $scale), [float](32 * $scale))
-    $g.DrawString($script:dateStr, $dateFont, $brushDate, $dateRect, $sfCenter)
+    # Horizontal pure-black flip-clock split crease across both cards
+    $creaseY = [float]($splitY - ($splitThickness / 2.0))
+    $g.FillRectangle($brushSplit, $leftCardX, $creaseY, $totalClockW, $splitThickness)
 
-    # 4. Crisp 1px hairline divider
-    $divY = [float]($timeY + $timeSize.Height + (62 * $scale))
-    $divHalf = [float](28 * $scale)
-    $g.DrawLine($penDivider, [float]($cx - $divHalf), $divY, [float]($cx + $divHalf), $divY)
-
-    # 5. Calm status caption
-    $capRect = New-Object System.Drawing.RectangleF([float]($cx - (260 * $scale)), [float]($divY + (16 * $scale)), [float](520 * $scale), [float](28 * $scale))
-    $g.DrawString('Locked with Relay', $captionFont, $brushCaption, $capRect, $sfCenter)
-
-    # 6. Quiet bottom escape & power-save hint
-    $hintRect = New-Object System.Drawing.RectangleF([float]($cx - (420 * $scale)), [float]($py + $ph - (52 * $scale)), [float](840 * $scale), [float](26 * $scale))
-    $g.DrawString('Unlock from Relay on your phone  ·  Screen rests after 2 min  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
+    # Whisper-quiet bottom hint (barely visible so the flip clock stays iconic)
+    $hintRect = New-Object System.Drawing.RectangleF($px, [float]($py + $ph - ($ph * 0.055)), $pw, [float]($ph * 0.036))
+    $g.DrawString('Unlock from Relay  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
 })
 
 $clockTimer = New-Object System.Windows.Forms.Timer
@@ -453,11 +465,11 @@ $sleepTimer.Interval = 120000
 
 function Update-Clock {
     $now = Get-Date
-    $script:timeStr = $now.ToString('h:mm', $invariant)
+    $script:hourStr = $now.ToString('h', $invariant)
+    $script:minStr = $now.ToString('mm', $invariant)
     $script:ampmStr = $now.ToString('tt', $invariant).ToUpperInvariant()
-    $script:dateStr = $now.ToString('dddd  ·  MMMM d')
 
-    # Align next repaint strictly with the next minute boundary (1 wakeup/min)
+    # Align next repaint strictly to the next minute (1 wakeup/min)
     $msToNext = ((60 - $now.Second) * 1000) - $now.Millisecond + 180
     if ($msToNext -lt 1000) { $msToNext = 60000 }
     $clockTimer.Interval = $msToNext
@@ -508,10 +520,10 @@ $form.Add_FormClosing({
     $clockTimer.Stop()
     $sleepTimer.Stop()
     [System.Windows.Forms.Cursor]::Show()
-    $clockFont.Dispose(); $ampmFont.Dispose(); $dateFont.Dispose(); $captionFont.Dispose(); $hintFont.Dispose()
-    $brushClock.Dispose(); $brushAmpm.Dispose(); $brushDate.Dispose(); $brushCaption.Dispose(); $brushHint.Dispose()
-    $penRing.Dispose(); $penAccent.Dispose(); $penDivider.Dispose()
-    $sfTypo.Dispose(); $sfCenter.Dispose()
+    $digitFont.Dispose(); $ampmFont.Dispose(); $hintFont.Dispose()
+    $brushCard.Dispose(); $brushDigit.Dispose(); $brushSplit.Dispose(); $brushHint.Dispose()
+    $leftCardPath.Dispose(); $rightCardPath.Dispose()
+    $sfCenter.Dispose(); $sfTypo.Dispose()
 })
 
 $form.Add_Shown({

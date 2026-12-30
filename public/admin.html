@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#050608">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=15">
+    <link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
     <div class="background-glow"></div>
@@ -199,6 +199,20 @@
 
                     <div class="glass-panel">
                         <div class="section-header">
+                            <h2>Start on PC Boot</h2>
+                            <span id="autostart-state-badge" class="state-chip open">Checking…</span>
+                        </div>
+                        <p class="helper-text" style="margin-bottom: 12px;">
+                            Automatically opens Relay silently in the background (with no console window) whenever you turn on your PC from shutdown and sign in to Windows.
+                        </p>
+                        <label class="toggle-row inline-toggle">
+                            <span>Auto-start silently on Windows boot</span>
+                            <input type="checkbox" id="toggle-autostart">
+                        </label>
+                    </div>
+
+                    <div class="glass-panel">
+                        <div class="section-header">
                             <h2>Admin Password</h2>
                             <span id="password-state-badge" class="state-chip">Off</span>
                         </div>
@@ -349,7 +363,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app-picker.js?v=15"></script>
-    <script src="admin.js?v=15"></script>
+    <script src="app-picker.js?v=20"></script>
+    <script src="admin.js?v=20"></script>
 </body>
 </html>
