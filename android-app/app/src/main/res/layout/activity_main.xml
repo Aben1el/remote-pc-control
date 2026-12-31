@@ -187,7 +187,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Relay · 2.4"
+                android:text="Relay · 2.5"
                 android:textColor="@color/text_muted"
                 android:textSize="12sp" />
         </LinearLayout>

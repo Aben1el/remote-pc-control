@@ -111,6 +111,8 @@ const baseDir = isPackaged ? path.dirname(process.execPath) : path.join(__dirnam
 const publicDir = path.join(baseDir, 'public');
 const configFile = path.join(baseDir, 'config.json');
 const pairedDevicesFile = path.join(baseDir, 'paired_devices.json');
+const windowsBackupDir = IS_WINDOWS && process.env.APPDATA ? path.join(process.env.APPDATA, 'Relay') : null;
+const pairedDevicesBackupFile = windowsBackupDir ? path.join(windowsBackupDir, 'paired_devices.json') : null;
 const legacyWorkspacesFile = path.join(__dirname, 'workspaces.json');
 
 const APP_VERSION = '2.0.0';
@@ -236,6 +238,7 @@ function loadConfig() {
         pairingEnabled: typeof raw.pairingEnabled === 'boolean' ? raw.pairingEnabled : true,
         rotateCodeOnPair: Boolean(raw.rotateCodeOnPair),
         embedCodeInQr: typeof raw.embedCodeInQr === 'boolean' ? raw.embedCodeInQr : true,
+        autoStart: typeof raw.autoStart === 'boolean' ? raw.autoStart : defaults.autoStart,
         selectedIp: typeof raw.selectedIp === 'string' && raw.selectedIp.trim() ? raw.selectedIp.trim() : null,
         publicUrl: normalizePublicUrl(raw.publicUrl),
         wolMac: normalizeMac(raw.wolMac),
@@ -262,12 +265,23 @@ function normalizePermissions(role, perms) {
 }
 
 function loadPairedDevices() {
-    if (!fs.existsSync(pairedDevicesFile)) {
-        writeJsonAtomic(pairedDevicesFile, {});
+    const localExists = fs.existsSync(pairedDevicesFile);
+    let raw = localExists ? readJsonSafe(pairedDevicesFile, {}) : {};
+    let mutated = !localExists;
+
+    if (Object.keys(raw).length === 0 && pairedDevicesBackupFile && fs.existsSync(pairedDevicesBackupFile)) {
+        const backupRaw = readJsonSafe(pairedDevicesBackupFile, {});
+        if (Object.keys(backupRaw).length > 0) {
+            raw = backupRaw;
+            mutated = true;
+        }
+    }
+
+    if (Object.keys(raw).length === 0) {
+        if (!localExists) writeJsonAtomic(pairedDevicesFile, {});
         return {};
     }
-    const raw = readJsonSafe(pairedDevicesFile, {});
-    let mutated = false;
+
     const normalized = {};
 
     for (const [token, info] of Object.entries(raw)) {
@@ -295,13 +309,23 @@ function loadPairedDevices() {
     }
 
     if (mutated) {
-        writeJsonAtomic(pairedDevicesFile, normalized);
+        savePairedDevices(normalized);
     }
     return normalized;
 }
 
 function savePairedDevices(devices) {
     writeJsonAtomic(pairedDevicesFile, devices);
+    if (pairedDevicesBackupFile && windowsBackupDir) {
+        try {
+            if (!fs.existsSync(windowsBackupDir)) {
+                fs.mkdirSync(windowsBackupDir, { recursive: true });
+            }
+            writeJsonAtomic(pairedDevicesBackupFile, devices);
+        } catch {
+            // Non-fatal backup write
+        }
+    }
 }
 
 function findDeviceById(devices, deviceId) {
@@ -978,7 +1002,8 @@ function broadcastToAuthedDevices(eventName, data) {
 
 const winCtrl = createWindowsController({
     onVolumeChange: (vol) => broadcastToAuthedDevices('volume_state', vol),
-    onPrivacyChange: (locked) => broadcastToAuthedDevices('privacy_state', { locked })
+    onPrivacyChange: (locked) => broadcastToAuthedDevices('privacy_state', { locked }),
+    onPrivacyError: (message) => broadcastToAuthedDevices('command_status', { success: false, message })
 });
 
 function buildDeviceStatePayload(info, cfg) {
@@ -1596,7 +1621,7 @@ io.on('connection', (socket) => {
     socket.on('rename_self', async (newName) => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
         const cleaned = typeof newName === 'string' ? newName.trim().slice(0, 40) : '';
@@ -1637,7 +1662,7 @@ io.on('connection', (socket) => {
     socket.on('power_action', async (action) => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
         const now = Date.now();
@@ -1706,7 +1731,7 @@ io.on('connection', (socket) => {
     socket.on('launch_workspace', async (payload) => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
         const now = Date.now();
@@ -1764,7 +1789,7 @@ io.on('connection', (socket) => {
     socket.on('save_workspaces', async (payload) => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
 
@@ -1838,7 +1863,7 @@ io.on('connection', (socket) => {
     socket.on('privacy_lock', async () => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
         if (!auth.info.permissions.canLockSleep) {
@@ -1863,7 +1888,7 @@ io.on('connection', (socket) => {
     socket.on('privacy_unlock', async () => {
         const auth = getAuthDevice();
         if (!auth) {
-            socket.emit('verify_failed');
+            socket.emit('auth_required');
             return;
         }
         if (!auth.info.permissions.canLockSleep) {
@@ -1888,14 +1913,14 @@ io.on('connection', (socket) => {
 
     socket.on('volume_mute', (payload) => {
         const auth = getAuthDevice();
-        if (!auth) return;
+        if (!auth) { socket.emit('auth_required'); return; }
         const muted = typeof payload === 'object' && typeof payload?.muted === 'boolean' ? payload.muted : undefined;
         winCtrl.setMute(muted);
     });
 
     socket.on('volume_refresh', () => {
         const auth = getAuthDevice();
-        if (!auth) return;
+        if (!auth) { socket.emit('auth_required'); return; }
         winCtrl.refreshVolume();
         const st = winCtrl.getState();
         socket.emit('volume_state', { level: st.volume, muted: st.muted });
@@ -1909,7 +1934,7 @@ io.on('connection', (socket) => {
 
     socket.on('mouse_click', (payload) => {
         const auth = getAuthDevice();
-        if (!auth) return;
+        if (!auth) { socket.emit('auth_required'); return; }
         winCtrl.clickMouse(payload?.button || 'left');
     });
 
@@ -1921,7 +1946,8 @@ io.on('connection', (socket) => {
 
     socket.on('keyboard_text', (payload) => {
         const auth = getAuthDevice();
-        if (!auth || !payload) return;
+        if (!auth) { socket.emit('auth_required'); return; }
+        if (!payload) return;
         const ok = winCtrl.sendText(payload.text);
         if (ok) {
             socket.emit('command_status', {
@@ -1933,7 +1959,8 @@ io.on('connection', (socket) => {
 
     socket.on('keyboard_key', (payload) => {
         const auth = getAuthDevice();
-        if (!auth || !payload) return;
+        if (!auth) { socket.emit('auth_required'); return; }
+        if (!payload) return;
         winCtrl.sendKey(payload.key);
     });
 

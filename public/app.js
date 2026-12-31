@@ -248,6 +248,25 @@ document.addEventListener('DOMContentLoaded', () => {
         myToken = null;
     }
 
+    // Restore token from native Android SharedPreferences if WebView localStorage was cleared or PC IP changed
+    if (!myToken && window.AndroidApp && typeof window.AndroidApp.getAuthToken === 'function') {
+        try {
+            const nativeToken = String(window.AndroidApp.getAuthToken() || '').trim();
+            if (nativeToken) {
+                myToken = nativeToken;
+                try { localStorage.setItem('pc_token', nativeToken); } catch {}
+            }
+        } catch {
+            // ignore bridge error
+        }
+    } else if (myToken && window.AndroidApp && typeof window.AndroidApp.saveAuthToken === 'function') {
+        try {
+            window.AndroidApp.saveAuthToken(myToken);
+        } catch {
+            // ignore bridge error
+        }
+    }
+
     // Auto-pair immediately if opened from a QR code link (?code=123456)
     let pendingQrCode = null;
     try {
@@ -274,14 +293,57 @@ document.addEventListener('DOMContentLoaded', () => {
         submitPairing();
     }
 
-    function saveToken(token) {
-        myToken = token;
+    function saveCachedMeta(pcName, deviceName, role) {
         try {
-            if (token) localStorage.setItem('pc_token', token);
+            localStorage.setItem('relay_meta', JSON.stringify({ pcName, deviceName, role }));
+        } catch {
+            // ignore
+        }
+    }
+
+    function restoreCachedMeta() {
+        try {
+            const raw = localStorage.getItem('relay_meta');
+            if (!raw) return;
+            const meta = JSON.parse(raw);
+            if (meta?.pcName) {
+                state.pcName = meta.pcName;
+                pcNameTitle.textContent = meta.pcName;
+            }
+            if (meta?.deviceName) deviceNameLabel.textContent = meta.deviceName;
+            if (meta?.role) {
+                deviceRoleLabel.textContent = ROLE_LABELS[meta.role] || meta.role;
+                deviceRoleLabel.className = `role-badge role-${meta.role}`;
+            }
+        } catch {
+            // ignore
+        }
+    }
+
+    function clearCachedMeta() {
+        try { localStorage.removeItem('relay_meta'); } catch {}
+    }
+
+    function saveToken(token) {
+        myToken = token || null;
+        try {
+            if (myToken) localStorage.setItem('pc_token', myToken);
             else localStorage.removeItem('pc_token');
         } catch {
             // Ignore storage errors
         }
+        try {
+            if (window.AndroidApp) {
+                if (myToken && typeof window.AndroidApp.saveAuthToken === 'function') {
+                    window.AndroidApp.saveAuthToken(myToken);
+                } else if (!myToken && typeof window.AndroidApp.clearAuthToken === 'function') {
+                    window.AndroidApp.clearAuthToken();
+                }
+            }
+        } catch {
+            // Ignore bridge errors
+        }
+        if (!myToken) clearCachedMeta();
     }
 
     function showToast(message, isError = false) {
@@ -387,12 +449,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const perms = getPerms();
         pcNameTitle.textContent = state.pcName;
         const rawDevName = state.device?.name || 'My Device';
-        deviceNameLabel.textContent = isAndroidApp && rawDevName === 'Android · Chrome'
+        const displayDevName = isAndroidApp && rawDevName === 'Android · Chrome'
             ? 'Android App'
             : rawDevName;
+        deviceNameLabel.textContent = displayDevName;
         const roleKey = state.device?.role || 'member';
         deviceRoleLabel.textContent = ROLE_LABELS[roleKey] || roleKey;
         deviceRoleLabel.className = `role-badge role-${roleKey}`;
+        saveCachedMeta(state.pcName, displayDevName, roleKey);
 
         // Toggle Shared tab visibility based on permission
         tabShared.classList.toggle('hidden', !perms.canViewShared);
@@ -534,9 +598,16 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Initial state — error always hidden
+    // Initial state — stay on dashboard if already paired, never flash pairing screen
     setPairError('');
-    showPairingScreen();
+    if (myToken) {
+        restoreCachedMeta();
+        showDashboard();
+        statusText.textContent = 'Connecting';
+        setConnStatus('connecting', 'Reconnecting to PC…');
+    } else {
+        showPairingScreen();
+    }
     updatePowerControls();
 
     if (typeof io !== 'function') {
@@ -749,6 +820,19 @@ document.addEventListener('DOMContentLoaded', () => {
         showDashboard();
     });
 
+    socket.on('auth_required', () => {
+        if (myToken) {
+            setConnStatus('connecting', 'Reconnecting to PC…');
+            if (socket.connected) {
+                socket.emit('verify_token', myToken);
+            } else {
+                socket.connect();
+            }
+            return;
+        }
+        showPairingScreen();
+    });
+
     socket.on('verify_failed', () => {
         saveToken(null);
         clearWolOnAndroid();
@@ -832,6 +916,7 @@ document.addEventListener('DOMContentLoaded', () => {
             socket.emit('unpair_self');
         } else {
             saveToken(null);
+            clearWolOnAndroid();
             state.device = null;
             showPairingScreen();
         }
@@ -1501,4 +1586,19 @@ document.addEventListener('DOMContentLoaded', () => {
             socket.emit('keyboard_key', { key: btn.dataset.key });
         });
     });
+
+    function ensureLiveConnection() {
+        if (!socket) return;
+        if (!socket.connected) {
+            socket.connect();
+        } else if (myToken && !state.device) {
+            socket.emit('verify_token', myToken);
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) ensureLiveConnection();
+    });
+    window.addEventListener('focus', ensureLiveConnection);
+    window.addEventListener('online', ensureLiveConnection);
 });

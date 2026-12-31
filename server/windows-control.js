@@ -35,7 +35,7 @@ function escapeSendKeysText(text) {
         .replace(/\r?\n/g, '{ENTER}');
 }
 
-function createWindowsController({ onVolumeChange, onPrivacyChange }) {
+function createWindowsController({ onVolumeChange, onPrivacyChange, onPrivacyError }) {
     let helperProc = null;
     let privacyProc = null;
     let privacyLocked = false;
@@ -305,9 +305,10 @@ while ($true) {
         // Emergency local exit: Ctrl + Alt + Shift + U
         return `
 $ErrorActionPreference = 'Stop'
+try {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing' -TypeDefinition @"
+Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -316,21 +317,13 @@ public static class RelayOverlayNative {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public const uint WM_SYSCOMMAND = 0x0112;
     public const int SC_MONITORPOWER = 0xF170;
-    public const int SW_SHOW = 5;
-}
-
-public class RelayLockForm : System.Windows.Forms.Form {
-    public RelayLockForm() {
-        this.DoubleBuffered = true;
-        this.SetStyle(
-            System.Windows.Forms.ControlStyles.AllPaintingInWmPaint |
-            System.Windows.Forms.ControlStyles.UserPaint |
-            System.Windows.Forms.ControlStyles.OptimizedDoubleBuffer,
-            true
-        );
-    }
+    public const int SW_SHOWNORMAL = 1;
+    public const uint SWP_FRAMECHANGED = 0x0020;
+    public const uint SWP_SHOWWINDOW = 0x0040;
 }
 "@
 
@@ -397,10 +390,10 @@ function New-RoundedRectPath {
     param([float]$x, [float]$y, [float]$w, [float]$h, [float]$r)
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
     $d = [float]($r * 2.0)
-    $path.AddArc($x, $y, $d, $d, [float]180, [float]90)
-    $path.AddArc([float]($x + $w - $d), $y, $d, $d, [float]270, [float]90)
+    $path.AddArc([float]$x, [float]$y, $d, $d, [float]180, [float]90)
+    $path.AddArc([float]($x + $w - $d), [float]$y, $d, $d, [float]270, [float]90)
     $path.AddArc([float]($x + $w - $d), [float]($y + $h - $d), $d, $d, [float]0, [float]90)
-    $path.AddArc($x, [float]($y + $h - $d), $d, $d, [float]90, [float]90)
+    $path.AddArc([float]$x, [float]($y + $h - $d), $d, $d, [float]90, [float]90)
     $path.CloseFigure()
     return $path
 }
@@ -415,11 +408,15 @@ $script:ampmStr = ''
 $script:displayResting = $false
 $script:lastMouse = [System.Windows.Forms.Control]::MousePosition
 
-$form = New-Object RelayLockForm
+$form = New-Object System.Windows.Forms.Form
+try {
+    $dbProp = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance')
+    if ($dbProp) { $dbProp.SetValue($form, $true, $null) }
+} catch { }
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
 $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-$form.Location = New-Object System.Drawing.Point($bounds.Left, $bounds.Top)
-$form.Size = New-Object System.Drawing.Size($bounds.Width, $bounds.Height)
+$form.Location = New-Object System.Drawing.Point([int]$bounds.Left, [int]$bounds.Top)
+$form.Size = New-Object System.Drawing.Size([int]$bounds.Width, [int]$bounds.Height)
 $form.BackColor = [System.Drawing.Color]::Black
 $form.TopMost = $true
 $form.ShowInTaskbar = $false
@@ -441,7 +438,6 @@ $form.Add_Paint({
     $leftRect = New-Object System.Drawing.RectangleF($leftCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
     $rightRect = New-Object System.Drawing.RectangleF($rightCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
 
-    # Shift single-digit hours slightly right only when AM/PM badge is present? Keep pure centered for symmetry
     $g.DrawString($script:hourStr, $digitFont, $brushDigit, $leftRect, $sfCenter)
     $g.DrawString($script:minStr, $digitFont, $brushDigit, $rightRect, $sfCenter)
 
@@ -454,7 +450,7 @@ $form.Add_Paint({
     $creaseY = [float]($splitY - ($splitThickness / 2.0))
     $g.FillRectangle($brushSplit, $leftCardX, $creaseY, $totalClockW, $splitThickness)
 
-    # Whisper-quiet bottom hint (barely visible so the flip clock stays iconic)
+    # Whisper-quiet bottom hint
     $hintRect = New-Object System.Drawing.RectangleF($px, [float]($py + $ph - ($ph * 0.055)), $pw, [float]($ph * 0.036))
     $g.DrawString('Unlock from Relay  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
 })
@@ -469,11 +465,31 @@ function Update-Clock {
     $script:minStr = $now.ToString('mm', $invariant)
     $script:ampmStr = $now.ToString('tt', $invariant).ToUpperInvariant()
 
-    # Align next repaint strictly to the next minute (1 wakeup/min)
     $msToNext = ((60 - $now.Second) * 1000) - $now.Millisecond + 180
     if ($msToNext -lt 1000) { $msToNext = 60000 }
     $clockTimer.Interval = $msToNext
     $form.Invalidate()
+}
+
+function Show-OverlayWindow {
+    $form.Location = New-Object System.Drawing.Point([int]$bounds.Left, [int]$bounds.Top)
+    $form.Size = New-Object System.Drawing.Size([int]$bounds.Width, [int]$bounds.Height)
+    $form.TopMost = $false
+    $form.TopMost = $true
+    # Force SW_SHOWNORMAL + SWP_SHOWWINDOW to override inherited SW_HIDE from run_hidden.vbs
+    [RelayOverlayNative]::ShowWindow($form.Handle, [RelayOverlayNative]::SW_SHOWNORMAL) | Out-Null
+    [RelayOverlayNative]::SetWindowPos(
+        $form.Handle,
+        [RelayOverlayNative]::HWND_TOPMOST,
+        [int]$bounds.Left,
+        [int]$bounds.Top,
+        [int]$bounds.Width,
+        [int]$bounds.Height,
+        ([RelayOverlayNative]::SWP_FRAMECHANGED -bor [RelayOverlayNative]::SWP_SHOWWINDOW)
+    ) | Out-Null
+    [RelayOverlayNative]::SetForegroundWindow($form.Handle) | Out-Null
+    $form.BringToFront()
+    $form.Activate()
 }
 
 function Reset-DisplayRest {
@@ -526,22 +542,29 @@ $form.Add_FormClosing({
     $sfCenter.Dispose(); $sfTypo.Dispose()
 })
 
-$form.Add_Shown({
+$ensureVisibleTimer = New-Object System.Windows.Forms.Timer
+$ensureVisibleTimer.Interval = 120
+$ensureVisibleTimer.Add_Tick({
+    $ensureVisibleTimer.Stop()
+    Show-OverlayWindow
     Update-Clock
-    $clockTimer.Start()
-    $sleepTimer.Start()
-    [RelayOverlayNative]::ShowWindow($form.Handle, [RelayOverlayNative]::SW_SHOW) | Out-Null
-    [RelayOverlayNative]::SetForegroundWindow($form.Handle) | Out-Null
-    $form.TopMost = $true
-    $form.Activate()
     try {
         [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
     } catch { }
 })
 
 Update-Clock
+$null = $form.Handle
 $form.Show()
+Show-OverlayWindow
+$clockTimer.Start()
+$sleepTimer.Start()
+$ensureVisibleTimer.Start()
 [System.Windows.Forms.Application]::Run($form)
+} catch {
+    [Console]::Error.WriteLine($_.Exception.ToString())
+    exit 1
+}
 `.trim();
     }
 
@@ -550,12 +573,14 @@ $form.Show()
             setPrivacyState(true);
             return { ok: true, locked: true, simulated: true };
         }
-        if (privacyProc && !privacyProc.killed) {
+        if (privacyProc && !privacyProc.killed && privacyProc.exitCode === null) {
             setPrivacyState(true);
             return { ok: true, locked: true };
         }
         try {
             const scriptPath = writePs1('relay-privacy-lock.ps1', buildPrivacyOverlayScript());
+            let lastStderr = '';
+            const startedAt = Date.now();
             privacyProc = spawn(
                 'powershell.exe',
                 ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
@@ -565,20 +590,33 @@ $form.Show()
             if (privacyProc.stderr) {
                 privacyProc.stderr.on('data', (chunk) => {
                     const msg = chunk.toString().trim();
-                    if (msg) console.error(`[PrivacyLock] ${msg}`);
+                    if (msg) {
+                        lastStderr = `${lastStderr}\n${msg}`.trim().slice(-600);
+                        console.error(`[PrivacyLock] ${msg}`);
+                    }
                 });
             }
             privacyProc.on('exit', (code) => {
-                if (code && code !== 0) {
-                    console.error(`[PrivacyLock] exited with code ${code}`);
-                }
                 privacyProc = null;
                 setPrivacyState(false);
+                if (code && code !== 0) {
+                    const detail = lastStderr.split('\n')[0] || `Exited with code ${code}`;
+                    console.error(`[PrivacyLock] exited with code ${code}: ${detail}`);
+                    try {
+                        fs.writeFileSync(path.join(os.tmpdir(), 'relay-privacy-lock.log'), `${new Date().toISOString()} [${code}] ${lastStderr}\n`, 'utf8');
+                    } catch { /* ignore */ }
+                    if (Date.now() - startedAt < 10000 && typeof onPrivacyError === 'function') {
+                        onPrivacyError(`Privacy Lock could not open (${detail})`);
+                    }
+                }
             });
             privacyProc.on('error', (err) => {
                 console.error(`[PrivacyLock] spawn error: ${err.message}`);
                 privacyProc = null;
                 setPrivacyState(false);
+                if (typeof onPrivacyError === 'function') {
+                    onPrivacyError(`Privacy Lock failed: ${err.message}`);
+                }
             });
             return { ok: true, locked: true };
         } catch (err) {

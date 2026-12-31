@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -18,6 +19,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -45,10 +47,14 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : AppCompatActivity() {
 
@@ -72,11 +78,19 @@ class MainActivity : AppCompatActivity() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val wakeExecutor = Executors.newSingleThreadExecutor()
+    private val reconnectExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private var currentServerUrl: String = ""
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var isWakePolling = false
+
+    @Volatile
+    private var isForeground = false
+
+    @Volatile
+    private var isAutoReconnecting = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -109,6 +123,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "pccc_prefs"
         private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_DEVICE_TOKEN = "device_token"
         private const val KEY_WOL_MAC = "wol_mac"
         private const val KEY_WOL_BROADCAST = "wol_broadcast"
         private const val KEY_WOL_LAST_IP = "wol_last_ip"
@@ -457,6 +472,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadRemote(url: String) {
         isWakePolling = false
+        isAutoReconnecting = false
         setupContainer.visibility = View.GONE
         errorContainer.visibility = View.GONE
         wakeProgressBar.visibility = View.GONE
@@ -467,6 +483,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSetupScreen() {
         isWakePolling = false
+        isAutoReconnecting = false
         webProgressBar.visibility = View.GONE
         webView.visibility = View.GONE
         errorContainer.visibility = View.GONE
@@ -487,7 +504,7 @@ class MainActivity : AppCompatActivity() {
         val pcName = prefs.getString(KEY_PC_NAME, "").orEmpty()
 
         if (savedMac.isNotEmpty()) {
-            errorTitleText.text = if (pcName.isNotEmpty()) "$pcName is Asleep" else "PC is Asleep"
+            errorTitleText.text = if (pcName.isNotEmpty()) "$pcName is Offline" else "PC is Offline"
             savedPcInfoChip.visibility = View.VISIBLE
             savedPcInfoChip.text = buildString {
                 if (savedIp.isNotEmpty()) append("$savedIp  ·  ")
@@ -496,13 +513,14 @@ class MainActivity : AppCompatActivity() {
             wakePcButton.visibility = View.VISIBLE
             wakePcButton.isEnabled = true
             wakePcButton.text = "Wake PC"
-            errorDetailText.text = "Tap Wake PC to send Wake-on-LAN packets over your Wi-Fi and reconnect automatically."
+            errorDetailText.text = "Waiting automatically — Relay will reconnect as soon as your PC turns on, or tap Wake PC."
         } else {
-            errorTitleText.text = "Cannot reach PC"
+            errorTitleText.text = if (pcName.isNotEmpty()) "Waiting for $pcName…" else "Cannot reach PC"
             savedPcInfoChip.visibility = View.GONE
             wakePcButton.visibility = View.GONE
-            errorDetailText.text = "$message\n\nMake sure Relay is running on your PC and your Wi-Fi, Tailscale, or tunnel URL is active."
+            errorDetailText.text = "$message\n\nChecking automatically on your Wi-Fi — Relay will reconnect as soon as your PC turns on."
         }
+        startAutoReconnectLoop()
     }
 
     private fun parseMacBytes(mac: String): ByteArray? {
@@ -587,6 +605,164 @@ class MainActivity : AppCompatActivity() {
             code in 200..299
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun isPrivateLanOrigin(origin: String): Boolean {
+        return try {
+            val host = URL(origin).host
+            host.matches(Regex("""^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.).*"""))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getLocalWifiIpv4Prefix(): String? {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.matches(Regex("""^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.).*"""))) {
+                            val lastDot = ip.lastIndexOf('.')
+                            if (lastDot > 0) return ip.substring(0, lastDot)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // ignore
+        }
+        return try {
+            val host = URL(currentServerUrl).host
+            if (host.matches(Regex("""^(\d{1,3}\.){3}\d{1,3}$"""))) {
+                host.substring(0, host.lastIndexOf('.'))
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun discoverRelayServerOnLan(preferredPcName: String): String? {
+        val prefix = getLocalWifiIpv4Prefix() ?: return null
+        val port = try {
+            val p = URL(currentServerUrl).port
+            if (p > 0) p else DEFAULT_PORT
+        } catch (_: Exception) {
+            DEFAULT_PORT
+        }
+
+        val pool = Executors.newFixedThreadPool(24)
+        val exactMatch = AtomicReference<String?>(null)
+        val firstMatch = AtomicReference<String?>(null)
+        val latch = CountDownLatch(254)
+
+        for (octet in 1..254) {
+            pool.execute {
+                try {
+                    if (exactMatch.get() != null || !isForeground || errorContainer.visibility != View.VISIBLE) {
+                        return@execute
+                    }
+                    val candidateOrigin = "http://$prefix.$octet:$port"
+                    val conn = (URL("$candidateOrigin/api/health").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 350
+                        readTimeout = 450
+                        instanceFollowRedirects = false
+                        requestMethod = "GET"
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val json = JSONObject(body)
+                            if (json.optBoolean("ok", false) && json.optString("app") == "pc-command-center") {
+                                val foundName = json.optString("pcName", "")
+                                firstMatch.compareAndSet(null, candidateOrigin)
+                                if (preferredPcName.isNotEmpty() && foundName.equals(preferredPcName, ignoreCase = true)) {
+                                    exactMatch.compareAndSet(null, candidateOrigin)
+                                }
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {
+                    // host unreachable
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+
+        try {
+            latch.await(3500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            // interrupted
+        } finally {
+            pool.shutdownNow()
+        }
+        return exactMatch.get() ?: firstMatch.get()
+    }
+
+    private fun startAutoReconnectLoop() {
+        if (!isForeground || isAutoReconnecting || isFinishing || isDestroyed) return
+        if (currentServerUrl.isEmpty()) return
+        isAutoReconnecting = true
+
+        reconnectExecutor.execute {
+            var attempt = 0
+            try {
+                while (isAutoReconnecting && isForeground && !isFinishing && !isDestroyed) {
+                    if (errorContainer.visibility != View.VISIBLE) break
+                    val origin = currentServerUrl
+                    if (origin.isEmpty()) break
+
+                    if (!isWakePolling) {
+                        if (checkServerHealthy(origin)) {
+                            runOnUiThread {
+                                if (errorContainer.visibility == View.VISIBLE && !isWakePolling) {
+                                    loadRemote(origin)
+                                }
+                            }
+                            break
+                        }
+
+                        // Periodically scan local /24 subnet in case PC received a new Wi-Fi IP after reboot
+                        if (attempt % 3 == 2 && isOnWifi() && isPrivateLanOrigin(origin)) {
+                            val savedPcName = prefs.getString(KEY_PC_NAME, "").orEmpty()
+                            val discovered = discoverRelayServerOnLan(savedPcName)
+                            if (!discovered.isNullOrEmpty()) {
+                                if (discovered != origin) {
+                                    prefs.edit().putString(KEY_SERVER_URL, discovered).commit()
+                                    currentServerUrl = discovered
+                                }
+                                runOnUiThread {
+                                    serverUrlInput.setText(discovered)
+                                    if (errorContainer.visibility == View.VISIBLE && !isWakePolling) {
+                                        loadRemote(discovered)
+                                    }
+                                }
+                                break
+                            }
+                        }
+                    }
+
+                    attempt += 1
+                    try {
+                        Thread.sleep(2500)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            } finally {
+                isAutoReconnecting = false
+            }
         }
     }
 
@@ -852,7 +1028,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun getVersion(): String = "2.4.0"
+        fun saveAuthToken(token: String) {
+            val clean = token.trim()
+            if (clean.isEmpty()) return
+            prefs.edit().putString(KEY_DEVICE_TOKEN, clean).commit()
+        }
+
+        @JavascriptInterface
+        fun getAuthToken(): String = prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
+
+        @JavascriptInterface
+        fun clearAuthToken() {
+            prefs.edit().remove(KEY_DEVICE_TOKEN).commit()
+        }
+
+        @JavascriptInterface
+        fun getVersion(): String = "2.5.0"
     }
 
     private fun notifyWebUnlockAuth(ok: Boolean, message: String) {
@@ -917,10 +1108,72 @@ class MainActivity : AppCompatActivity() {
         prompt.authenticate(info)
     }
 
+    override fun onResume() {
+        super.onResume()
+        isForeground = true
+        registerWifiReconnectCallback()
+        if (errorContainer.visibility == View.VISIBLE) {
+            startAutoReconnectLoop()
+        }
+    }
+
+    override fun onPause() {
+        isForeground = false
+        isAutoReconnecting = false
+        unregisterWifiReconnectCallback()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+            // ignore
+        }
+        super.onPause()
+    }
+
+    private fun registerWifiReconnectCallback() {
+        if (wifiNetworkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        if (!isForeground) return@runOnUiThread
+                        if (errorContainer.visibility == View.VISIBLE) {
+                            startAutoReconnectLoop()
+                        } else if (webView.visibility == View.VISIBLE) {
+                            webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
+                        }
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            wifiNetworkCallback = cb
+        } catch (_: Exception) {
+            // ignore if connectivity permission restricted
+        }
+    }
+
+    private fun unregisterWifiReconnectCallback() {
+        val cb = wifiNetworkCallback ?: return
+        wifiNetworkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
     override fun onDestroy() {
+        isForeground = false
+        isAutoReconnecting = false
         isWakePolling = false
+        unregisterWifiReconnectCallback()
         ioExecutor.shutdownNow()
         wakeExecutor.shutdownNow()
+        reconnectExecutor.shutdownNow()
         webView.destroy()
         super.onDestroy()
     }
