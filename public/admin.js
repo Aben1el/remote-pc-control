@@ -3,6 +3,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Auth elements
     const authScreen = document.getElementById('admin-auth-screen');
+    const authTitle = document.getElementById('admin-auth-title');
+    const authSubtitle = document.getElementById('admin-auth-subtitle');
     const adminApp = document.getElementById('admin-app');
     const loginPassword = document.getElementById('admin-login-password');
     const loginBtn = document.getElementById('admin-login-btn');
@@ -37,6 +39,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnClearQuickUrl = document.getElementById('btn-clear-quick-url');
     const publicUrlWarning = document.getElementById('public-url-warning');
     const qrModeHint = document.getElementById('qr-mode-hint');
+    const adminRefreshStats = document.getElementById('admin-refresh-stats');
+    const adminVitalsText = document.getElementById('admin-vitals-text');
+    const adminTimerBar = document.getElementById('admin-timer-bar');
+    const adminTimerText = document.getElementById('admin-timer-text');
+    const adminCancelTimer = document.getElementById('admin-cancel-timer');
+    const adminTimerMinutes = document.getElementById('admin-timer-minutes');
+    const adminTimerAction = document.getElementById('admin-timer-action');
+    const adminStartTimer = document.getElementById('admin-start-timer');
 
     // Devices
     const deviceListContainer = document.getElementById('device-list-container');
@@ -109,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let adminData = null;
     let draftWorkspaces = {};
     let wsDirty = false;
+    let deferredDevices = null;
     let toastTimer = null;
     let sessionToken = null;
     try {
@@ -234,13 +245,25 @@ document.addEventListener('DOMContentLoaded', () => {
     socket.on('admin_auth_required', (data) => {
         adminApp.classList.add('hidden');
         authScreen.classList.remove('hidden');
-        if (data && data.message) {
+        const remoteLocked = Boolean(data && data.remoteLocked);
+        const passwordGroup = loginPassword ? loginPassword.closest('.field-group') : null;
+        if (authTitle) {
+            authTitle.textContent = remoteLocked ? 'Local PC Setup Required' : 'Admin Dashboard Locked';
+        }
+        if (authSubtitle) {
+            authSubtitle.textContent = remoteLocked
+                ? 'Open Relay Admin on the PC itself (http://localhost:3000/admin) and set an Admin Password before accessing Admin from another device.'
+                : 'Enter your admin password to manage pairing, devices, and permissions.';
+        }
+        if (passwordGroup) passwordGroup.classList.toggle('hidden', remoteLocked);
+        if (loginBtn) loginBtn.classList.toggle('hidden', remoteLocked);
+        if (data && data.message && !remoteLocked) {
             loginError.textContent = data.message;
             loginError.classList.add('show');
         } else {
             loginError.classList.remove('show');
         }
-        loginPassword.focus();
+        if (!remoteLocked && loginPassword) loginPassword.focus();
     });
 
     socket.on('admin_auth_ok', (data) => {
@@ -249,6 +272,7 @@ document.addEventListener('DOMContentLoaded', () => {
         adminApp.classList.remove('hidden');
         loginError.classList.remove('show');
         loginPassword.value = '';
+        fetchAdminSystemStats();
     });
 
     socket.on('admin_toast', (data) => {
@@ -334,6 +358,77 @@ document.addEventListener('DOMContentLoaded', () => {
             if (iface.address === data.ip) opt.selected = true;
             ifaceSelect.appendChild(opt);
         });
+
+        renderAdminSleepTimer(data.sleepTimer);
+    }
+
+    let adminTimerInterval = null;
+    function formatAdminCountdown(totalSeconds) {
+        const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const sec = s % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+    }
+
+    function renderAdminSleepTimer(timerData) {
+        if (!adminTimerBar || !adminTimerText) return;
+        const endsAtMs = timerData && timerData.active && timerData.endsAt ? new Date(timerData.endsAt).getTime() : 0;
+        const remaining = endsAtMs > 0 ? Math.max(0, Math.ceil((endsAtMs - Date.now()) / 1000)) : 0;
+        const active = Boolean(timerData && timerData.active && remaining > 0);
+        adminTimerBar.classList.toggle('hidden', !active);
+        if (active) {
+            const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+            const actionLabel = labelMap[timerData.action] || timerData.action;
+            const bySuffix = timerData.setBy ? ` (set by ${timerData.setBy})` : '';
+            adminTimerText.textContent = `Scheduled: ${actionLabel} in ${formatAdminCountdown(remaining)}${bySuffix}`;
+            if (!adminTimerInterval) {
+                adminTimerInterval = setInterval(() => {
+                    renderAdminSleepTimer(adminData?.sleepTimer);
+                }, 1000);
+            }
+        } else if (adminTimerInterval) {
+            clearInterval(adminTimerInterval);
+            adminTimerInterval = null;
+        }
+    }
+
+    function fetchAdminSystemStats() {
+        if (!socket || !socket.connected || !adminVitalsText) return;
+        socket.emit('admin_get_system_stats', (stats) => {
+            if (!stats || !stats.ok) return;
+            const parts = [];
+            if (typeof stats.cpuPct === 'number') parts.push(`CPU ${stats.cpuPct}%`);
+            if (typeof stats.ramUsedGb === 'number' && typeof stats.ramTotalGb === 'number') {
+                parts.push(`Memory ${stats.ramUsedGb} / ${stats.ramTotalGb} GB (${stats.ramPct}%)`);
+            }
+            if (typeof stats.diskFreeGb === 'number') parts.push(`Disk C: ${stats.diskFreeGb} GB free`);
+            if (typeof stats.batteryPct === 'number') {
+                parts.push(`Battery ${stats.batteryPct}%${stats.batteryCharging ? ' (charging)' : ''}`);
+            }
+            if (typeof stats.brightness === 'number') parts.push(`Brightness ${stats.brightness}%`);
+            adminVitalsText.textContent = parts.length ? parts.join(' · ') : 'PC metrics ready';
+        });
+    }
+
+    if (adminRefreshStats) {
+        adminRefreshStats.addEventListener('click', () => {
+            if (adminVitalsText) adminVitalsText.textContent = 'Refreshing PC metrics…';
+            fetchAdminSystemStats();
+        });
+    }
+    if (adminCancelTimer) {
+        adminCancelTimer.addEventListener('click', () => {
+            socket.emit('admin_cancel_sleep_timer');
+        });
+    }
+    if (adminStartTimer) {
+        adminStartTimer.addEventListener('click', () => {
+            const minutes = Number(adminTimerMinutes?.value) || 30;
+            const action = adminTimerAction?.value || 'sleep';
+            socket.emit('admin_set_sleep_timer', { minutes, action });
+        });
     }
 
     btnSaveQuickUrl.addEventListener('click', () => {
@@ -362,6 +457,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Devices & Permissions rendering
     function renderDevices(devices) {
+        const activeEl = document.activeElement;
+        if (
+            activeEl &&
+            activeEl.classList &&
+            activeEl.classList.contains('device-inline-name') &&
+            deviceListContainer.contains(activeEl)
+        ) {
+            deferredDevices = devices;
+            return;
+        }
+        deferredDevices = null;
         deviceListContainer.innerHTML = '';
         btnUnpairAll.disabled = devices.length === 0;
 
@@ -396,13 +502,20 @@ document.addEventListener('DOMContentLoaded', () => {
             nameInput.className = 'device-inline-name';
             nameInput.value = dev.name;
             nameInput.maxLength = 40;
-            nameInput.setAttribute('aria-label', 'Device name');
+            nameInput.setAttribute('aria-label', `Device name for ${dev.name}`);
             nameInput.addEventListener('change', () => {
                 const nextName = nameInput.value.trim();
                 if (nextName && nextName !== dev.name) {
                     socket.emit('admin_update_device', { id: dev.id, name: nextName });
                 } else {
                     nameInput.value = dev.name;
+                }
+            });
+            nameInput.addEventListener('blur', () => {
+                if (deferredDevices) {
+                    const nextList = deferredDevices;
+                    deferredDevices = null;
+                    setTimeout(() => renderDevices(nextList), 0);
                 }
             });
 

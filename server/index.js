@@ -9,6 +9,18 @@ const os = require('os');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const { createWindowsController } = require('./windows-control');
+const {
+    clampPercentage,
+    normalizeSleepTimerRequest,
+    buildSleepTimerPayload,
+    sanitizeMediaAction,
+    sanitizeShortcutName,
+    normalizeSafeHttpUrl,
+    isSafeLaunchTarget,
+    isLocalAdminRequest,
+    shouldPersistLastSeen,
+    isValidAppPid
+} = require('./system-helpers');
 
 const app = express();
 app.set('trust proxy', 1); // Accurate client IPs behind Cloudflare Tunnel, ngrok, etc.
@@ -125,7 +137,6 @@ const POWER_COOLDOWN_MS = 1500;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_ROLES = new Set(['owner', 'member', 'guest']);
-const DANGEROUS_SHELL_CHARS = /[&|;^<>"'`$\r\n]/;
 
 const DEFAULT_SHARED_WORKSPACES = {
     WORK: [
@@ -178,6 +189,7 @@ const adminSessions = new Map(); // sessionToken -> expiresAtMs
 const pairAttemptsByIp = new Map(); // ip -> { count, lockedUntil }
 const socketLastLaunch = new Map(); // socketId -> timestamp
 const socketLastPower = new Map(); // socketId -> timestamp
+const lastSeenSavedAt = new Map(); // token -> timestamp
 const serverStartTime = Date.now();
 
 // --- File & JSON Helpers ---
@@ -647,30 +659,7 @@ const APP_SCAN_CACHE_MS = 5 * 60 * 1000;
 const APP_NOISE_RE = /\b(uninstall|unins\d+|remove|repair|readme|release notes|license|documentation|manual|help|guide|website|homepage|check for updates|updater|debug|diagnostic|command prompt.*x86|developer command prompt|native tools)\b/i;
 let installedAppsCache = { apps: [], scannedAt: 0, promise: null };
 
-function isSafeLaunchTarget(target) {
-    if (typeof target !== 'string') return false;
-    const trimmed = target.trim();
-    if (!trimmed || trimmed.length > 320) return false;
-    if (DANGEROUS_SHELL_CHARS.test(trimmed)) return false;
-    // Allow Microsoft Store / Start Menu AppsFolder launch URIs
-    if (/^shell:AppsFolder\\[a-zA-Z0-9._\-!{}:\\/ ()]+$/i.test(trimmed)) {
-        return true;
-    }
-    // Check explicit http/https URLs first (new URL treats "C:\..." as protocol "c:"!)
-    if (/^https?:\/\//i.test(trimmed)) {
-        try {
-            const url = new URL(trimmed);
-            return url.protocol === 'http:' || url.protocol === 'https:';
-        } catch {
-            return false;
-        }
-    }
-    // Reject unsafe URI schemes (only allow http/https, shell:AppsFolder, ms-settings, and drive paths like C:\)
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z]:[\\/]/.test(trimmed) && !/^ms-settings:/i.test(trimmed)) {
-        return false;
-    }
-    return /^[a-zA-Z0-9._\-:\\/ ()+']+$/i.test(trimmed);
-}
+// Installed PC Apps Scanner & Launch Validation (see system-helpers.js for isSafeLaunchTarget)
 
 function runWindowsCommand(file, args, description) {
     if (!IS_WINDOWS) {
@@ -799,7 +788,7 @@ function launchWindowsTarget(target) {
         return;
     }
     if (/^https?:\/\//i.test(trimmed) || /^ms-settings:/i.test(trimmed)) {
-        runWindowsCommand('cmd.exe', ['/c', 'start', '', trimmed], `open ${trimmed}`);
+        runWindowsCommand('explorer.exe', [trimmed], `open ${trimmed}`);
         return;
     }
     runWindowsCommand('cmd.exe', ['/c', 'start', '', trimmed], `launch ${trimmed}`);
@@ -977,6 +966,7 @@ async function buildAdminPayload(customOrigin) {
         autostartActive: getAutostartActive(cfg),
         defaultRole: cfg.defaultRole,
         hasAdminPassword: Boolean(cfg.adminPasswordHash),
+        sleepTimer: getSleepTimerPayload(),
         devices: buildPublicDeviceList(devices),
         sharedWorkspaces: cfg.sharedWorkspaces,
         activityLog: cfg.activityLog
@@ -1003,8 +993,82 @@ function broadcastToAuthedDevices(eventName, data) {
 const winCtrl = createWindowsController({
     onVolumeChange: (vol) => broadcastToAuthedDevices('volume_state', vol),
     onPrivacyChange: (locked) => broadcastToAuthedDevices('privacy_state', { locked }),
-    onPrivacyError: (message) => broadcastToAuthedDevices('command_status', { success: false, message })
+    onPrivacyError: (message) => broadcastToAuthedDevices('command_status', { success: false, message }),
+    onClipboardRead: (payload) => winCtrl.dispatchClipboardRead(payload)
 });
+
+let sleepTimer = null;
+
+function getSleepTimerPayload() {
+    return buildSleepTimerPayload(sleepTimer);
+}
+
+function clearActiveSleepTimer() {
+    if (sleepTimer && sleepTimer.timeoutId) {
+        clearTimeout(sleepTimer.timeoutId);
+    }
+    sleepTimer = null;
+}
+
+function executePowerAction(normalizedAction) {
+    switch (normalizedAction) {
+        case 'sleep':
+            // Use .NET SetSuspendState('Suspend', $false, $false) so Windows truly Sleeps
+            // instead of Hibernating/shutting down and keeps Wake-on-LAN wake events enabled.
+            runWindowsCommand(
+                'powershell.exe',
+                [
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-WindowStyle', 'Hidden',
+                    '-Command',
+                    "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false) | Out-Null"
+                ],
+                'sleep (Suspend, wake events enabled)'
+            );
+            return true;
+        case 'shutdown':
+            runWindowsCommand('shutdown', ['/s', '/t', '0'], 'shutdown');
+            return true;
+        case 'restart':
+            runWindowsCommand('shutdown', ['/r', '/t', '0'], 'restart');
+            return true;
+        case 'lock':
+            runWindowsCommand('rundll32.exe', ['user32.dll,LockWorkStation'], 'lock');
+            return true;
+        case 'privacy_lock': {
+            const res = winCtrl.lockPrivacy();
+            return Boolean(res && res.ok);
+        }
+        case 'display_off':
+            return Boolean(winCtrl.turnDisplayOff());
+        default:
+            return false;
+    }
+}
+
+function scheduleSleepTimer({ minutes, action, setBy }) {
+    clearActiveSleepTimer();
+    const delayMs = minutes * 60 * 1000;
+    const endsAtMs = Date.now() + delayMs;
+    const timeoutId = setTimeout(async () => {
+        const triggeredAction = action;
+        const triggerActor = setBy || 'Timer';
+        sleepTimer = null;
+        executePowerAction(triggeredAction);
+        addActivity(triggerActor, 'power', `Timer executed ${triggeredAction}${IS_WINDOWS ? '' : ' (simulated)'}`);
+        const payload = getSleepTimerPayload();
+        broadcastToAuthedDevices('sleep_timer_update', payload);
+        broadcastToAuthedDevices('command_status', {
+            success: true,
+            message: `Scheduled timer ran: ${triggeredAction.replace('_', ' ')}`
+        });
+        await emitAdminUpdate();
+    }, delayMs);
+    if (typeof timeoutId.unref === 'function') timeoutId.unref();
+    sleepTimer = { timeoutId, endsAtMs, action, setBy, durationMinutes: minutes };
+    return getSleepTimerPayload();
+}
 
 function buildDeviceStatePayload(info, cfg) {
     const canWake = Boolean(info.permissions.canLockSleep || info.permissions.canShutdown);
@@ -1027,6 +1091,7 @@ function buildDeviceStatePayload(info, cfg) {
         privacyLocked: ctrlState.privacyLocked,
         volume: ctrlState.volume,
         muted: ctrlState.muted,
+        sleepTimer: getSleepTimerPayload(),
         sharedWorkspaces: info.permissions.canViewShared ? cfg.sharedWorkspaces : {},
         personalWorkspaces: info.workspaces || {}
     };
@@ -1137,6 +1202,19 @@ app.get('/api/info', (req, res) => {
 
 app.get('/api/qr', async (req, res) => {
     const cfg = loadConfig();
+    const isLocalReq = isLocalAdminRequest({
+        remoteAddress: req.socket?.remoteAddress,
+        forwardedFor: req.headers['x-forwarded-for']
+    });
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const sessionTok = typeof req.query?.session === 'string' ? req.query.session.trim() : bearer;
+    const authorized = cfg.adminPasswordHash
+        ? isValidAdminSession(sessionTok)
+        : isLocalReq;
+    if (!authorized) {
+        res.status(403).setHeader('Cache-Control', 'no-store').json({ error: 'Admin authorization required' });
+        return;
+    }
     const url = getPairingUrl(cfg, getExternalOriginFromHeaders(req.headers));
     const dataUrl = await generateQrDataUrl(url);
     if (!dataUrl) {
@@ -1155,7 +1233,7 @@ app.get('/admin', (req, res) => {
     }
     const cfg = loadConfig();
     const html = fs.readFileSync(adminPath, 'utf8')
-        .replace(/__CODE__/g, pairingCode)
+        .replace(/__CODE__/g, '------')
         .replace(/__IP__/g, getActiveIp(cfg))
         .replace(/__PORT__/g, String(PORT));
     res.type('html')
@@ -1194,11 +1272,27 @@ io.on('connection', (socket) => {
         suggestedDeviceName: userAgentSummary
     });
 
+    function isSocketLocalAdmin() {
+        return isLocalAdminRequest({
+            remoteAddress: socket.handshake?.address,
+            forwardedFor: socket.handshake?.headers?.['x-forwarded-for']
+        });
+    }
+
     function requireAdmin(ack) {
         const cfg = loadConfig();
         if (!cfg.adminPasswordHash) {
-            socket.data.isAdmin = true;
-            return true;
+            if (isSocketLocalAdmin()) {
+                socket.data.isAdmin = true;
+                return true;
+            }
+            socket.data.isAdmin = false;
+            socket.emit('admin_auth_required', {
+                remoteLocked: true,
+                message: 'Set an Admin Password from the PC (localhost) before opening Admin remotely.'
+            });
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+            return false;
         }
         if (isValidAdminSession(socket.data.adminSessionToken)) {
             socket.data.isAdmin = true;
@@ -1223,9 +1317,14 @@ io.on('connection', (socket) => {
     }
 
     function touchDeviceLastSeen(token) {
+        const now = Date.now();
+        if (!shouldPersistLastSeen(lastSeenSavedAt.get(token) || 0, now, 30000)) {
+            return;
+        }
         const devices = loadPairedDevices();
         if (Object.prototype.hasOwnProperty.call(devices, token)) {
-            devices[token].lastSeen = new Date().toISOString();
+            lastSeenSavedAt.set(token, now);
+            devices[token].lastSeen = new Date(now).toISOString();
             savePairedDevices(devices);
         }
     }
@@ -1248,6 +1347,14 @@ io.on('connection', (socket) => {
             }
             return;
         }
+        if (!isSocketLocalAdmin()) {
+            socket.data.isAdmin = false;
+            socket.emit('admin_auth_required', {
+                remoteLocked: true,
+                message: 'Set an Admin Password from the PC (localhost) before opening Admin remotely.'
+            });
+            return;
+        }
         socket.data.isAdmin = true;
         socket.emit('admin_auth_ok', { sessionToken: null });
         socket.emit('admin_data_update', await buildAdminPayload(origin));
@@ -1257,6 +1364,14 @@ io.on('connection', (socket) => {
         const cfg = loadConfig();
         const origin = getExternalOriginFromHeaders(socket.handshake?.headers);
         if (!cfg.adminPasswordHash) {
+            if (!isSocketLocalAdmin()) {
+                socket.data.isAdmin = false;
+                socket.emit('admin_auth_required', {
+                    remoteLocked: true,
+                    message: 'Set an Admin Password from the PC (localhost) before opening Admin remotely.'
+                });
+                return;
+            }
             socket.data.isAdmin = true;
             socket.emit('admin_auth_ok', { sessionToken: null });
             socket.emit('admin_data_update', await buildAdminPayload(origin));
@@ -1501,6 +1616,55 @@ io.on('connection', (socket) => {
         await emitAdminUpdate();
     });
 
+    socket.on('admin_get_system_stats', async (ack) => {
+        if (!requireAdmin(ack)) return;
+        const stats = await winCtrl.getSystemStats();
+        if (typeof ack === 'function') ack(stats);
+    });
+
+    socket.on('admin_cancel_sleep_timer', async () => {
+        if (!requireAdmin()) return;
+        if (sleepTimer) {
+            clearActiveSleepTimer();
+            addActivity('Admin', 'power', 'Cancelled scheduled sleep timer');
+            broadcastToAuthedDevices('sleep_timer_update', getSleepTimerPayload());
+            await emitAdminUpdate();
+            socket.emit('admin_toast', { success: true, message: 'Sleep timer cancelled' });
+        }
+    });
+
+    socket.on('admin_set_sleep_timer', async (payload, ack) => {
+        if (!requireAdmin(ack)) return;
+        const check = normalizeSleepTimerRequest(payload, { canLockSleep: true, canShutdown: true });
+        if (!check.ok) {
+            socket.emit('admin_toast', { success: false, message: check.error });
+            if (typeof ack === 'function') ack({ ok: false, error: check.error });
+            return;
+        }
+        if (check.cancel) {
+            clearActiveSleepTimer();
+            const timerPayload = getSleepTimerPayload();
+            addActivity('Admin', 'power', 'Cancelled scheduled sleep timer');
+            broadcastToAuthedDevices('sleep_timer_update', timerPayload);
+            await emitAdminUpdate();
+            socket.emit('admin_toast', { success: true, message: 'Sleep timer cancelled' });
+            if (typeof ack === 'function') ack({ ok: true, timer: timerPayload });
+            return;
+        }
+        const timerPayload = scheduleSleepTimer({
+            minutes: check.minutes,
+            action: check.action,
+            setBy: 'Admin'
+        });
+        const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+        const actionLabel = labelMap[check.action] || check.action;
+        addActivity('Admin', 'power', `Scheduled ${actionLabel} in ${check.minutes}m`);
+        broadcastToAuthedDevices('sleep_timer_update', timerPayload);
+        await emitAdminUpdate();
+        socket.emit('admin_toast', { success: true, message: `${actionLabel} scheduled in ${check.minutes}m` });
+        if (typeof ack === 'function') ack({ ok: true, timer: timerPayload });
+    });
+
     // =========================================================
     // MOBILE PAIRING EVENTS
     // =========================================================
@@ -1674,7 +1838,7 @@ io.on('connection', (socket) => {
         const normalizedAction = action === 'shut_down' ? 'shutdown' : action;
         const perms = auth.info.permissions;
 
-        if ((normalizedAction === 'sleep' || normalizedAction === 'lock') && !perms.canLockSleep) {
+        if ((normalizedAction === 'sleep' || normalizedAction === 'lock' || normalizedAction === 'display_off') && !perms.canLockSleep) {
             addActivity(auth.info.name, 'denied', `Blocked "${normalizedAction}" (permission denied)`);
             await emitAdminUpdate();
             socket.emit('command_status', { success: false, message: 'Your role does not have permission for Lock/Sleep.' });
@@ -1690,34 +1854,9 @@ io.on('connection', (socket) => {
         socketLastPower.set(socket.id, now);
         touchDeviceLastSeen(auth.token);
 
-        switch (normalizedAction) {
-            case 'sleep':
-                // Use .NET SetSuspendState('Suspend', $false, $false) so Windows truly Sleeps
-                // instead of Hibernating/shutting down and keeps Wake-on-LAN wake events enabled.
-                runWindowsCommand(
-                    'powershell.exe',
-                    [
-                        '-NoProfile',
-                        '-NonInteractive',
-                        '-WindowStyle', 'Hidden',
-                        '-Command',
-                        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false) | Out-Null"
-                    ],
-                    'sleep (Suspend, wake events enabled)'
-                );
-                break;
-            case 'shutdown':
-                runWindowsCommand('shutdown', ['/s', '/t', '0'], 'shutdown');
-                break;
-            case 'restart':
-                runWindowsCommand('shutdown', ['/r', '/t', '0'], 'restart');
-                break;
-            case 'lock':
-                runWindowsCommand('rundll32.exe', ['user32.dll,LockWorkStation'], 'lock');
-                break;
-            default:
-                socket.emit('command_status', { success: false, message: 'Unknown power action' });
-                return;
+        if (!executePowerAction(normalizedAction)) {
+            socket.emit('command_status', { success: false, message: 'Unknown power action' });
+            return;
         }
 
         addActivity(auth.info.name, 'power', `Triggered ${normalizedAction}${IS_WINDOWS ? '' : ' (simulated)'}`);
@@ -1843,7 +1982,7 @@ io.on('connection', (socket) => {
 
         const isAuthedDevice = Boolean(getAuthDevice());
         const cfg = loadConfig();
-        const isAuthedAdmin = !cfg.adminPasswordHash || isValidAdminSession(socket.data.adminSessionToken);
+        const isAuthedAdmin = (!cfg.adminPasswordHash && isSocketLocalAdmin()) || isValidAdminSession(socket.data.adminSessionToken);
         if (!isAuthedDevice && !isAuthedAdmin) {
             cb({ ok: false, error: 'Unauthorized', apps: [] });
             return;
@@ -1964,6 +2103,278 @@ io.on('connection', (socket) => {
         winCtrl.sendKey(payload.key);
     });
 
+    socket.on('media_action', (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) { socket.emit('auth_required'); return; }
+        const raw = typeof payload === 'string' ? payload : payload?.action;
+        const action = sanitizeMediaAction(raw);
+        if (!action) {
+            socket.emit('command_status', { success: false, message: 'Unknown media action' });
+            return;
+        }
+        winCtrl.sendMediaAction(action);
+    });
+
+    socket.on('brightness_set', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof cb === 'function') cb({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        const rawLevel = typeof payload === 'object' ? payload?.level : payload;
+        const clamped = clampPercentage(rawLevel, 50);
+        const res = await winCtrl.setBrightness(clamped);
+        if (res.ok) {
+            broadcastToAuthedDevices('brightness_state', { level: res.level, supported: res.supported });
+        } else if (res.error) {
+            socket.emit('command_status', { success: false, message: res.error });
+        }
+        if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('system_shortcut', async (payload) => {
+        const auth = getAuthDevice();
+        if (!auth) { socket.emit('auth_required'); return; }
+        if (!auth.info.permissions.canLockSleep) {
+            socket.emit('command_status', { success: false, message: 'Restricted by PC owner.' });
+            return;
+        }
+        const raw = typeof payload === 'string' ? payload : payload?.name;
+        const name = sanitizeShortcutName(raw);
+        if (!name) {
+            socket.emit('command_status', { success: false, message: 'Unknown shortcut' });
+            return;
+        }
+        winCtrl.sendShortcut(name);
+    });
+
+    socket.on('clipboard_set', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof cb === 'function') cb({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            const msg = 'Your role does not allow editing the PC clipboard.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof cb === 'function') cb({ ok: false, error: msg });
+            return;
+        }
+        const text = typeof payload?.text === 'string' ? payload.text : '';
+        if (!text.trim()) {
+            if (typeof cb === 'function') cb({ ok: false, error: 'Enter text to copy first.' });
+            return;
+        }
+        const paste = Boolean(payload?.paste);
+        const sent = winCtrl.setClipboard(text, paste);
+        const msg = sent
+            ? (paste ? (IS_WINDOWS ? 'Sent & pasted on PC' : 'Simulated paste on PC') : (IS_WINDOWS ? 'Copied to PC clipboard' : 'Copied to preview clipboard'))
+            : 'Could not update PC clipboard';
+        socket.emit('command_status', { success: Boolean(sent), message: msg });
+        if (typeof cb === 'function') cb({ ok: Boolean(sent), message: msg });
+    });
+
+    socket.on('clipboard_get', async (ack) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            const msg = 'Your role does not allow reading the PC clipboard.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof ack === 'function') ack({ ok: false, error: msg });
+            return;
+        }
+        const res = await winCtrl.getClipboard();
+        if (typeof ack === 'function') ack(res);
+        else socket.emit('clipboard_data', res);
+    });
+
+    socket.on('screen_capture', async (ack) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'Your role does not allow viewing the PC screen.' });
+            return;
+        }
+        touchDeviceLastSeen(auth.token);
+        const res = await winCtrl.captureScreen();
+        if (typeof ack === 'function') ack(res);
+    });
+
+    socket.on('screen_tap', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof cb === 'function') cb({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            const msg = 'Your role does not allow remote screen control.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof cb === 'function') cb({ ok: false, error: msg });
+            return;
+        }
+        const nx = Number(payload?.nx);
+        const ny = Number(payload?.ny);
+        const button = payload?.button === 'right' ? 'right' : payload?.button === 'double' ? 'double' : 'left';
+        const ok = winCtrl.tapScreenNormalized(nx, ny, button);
+        if (!ok) {
+            if (typeof cb === 'function') cb({ ok: false, error: 'Invalid screen tap coordinates.' });
+            return;
+        }
+        touchDeviceLastSeen(auth.token);
+        if (typeof cb === 'function') cb({ ok: true, simulated: !IS_WINDOWS });
+    });
+
+    socket.on('open_url_on_pc', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof cb === 'function') cb({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            const msg = 'Your role does not allow opening links on this PC.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof cb === 'function') cb({ ok: false, error: msg });
+            return;
+        }
+        const safeUrl = normalizeSafeHttpUrl(payload?.url);
+        if (!safeUrl) {
+            const msg = 'Enter a valid website link (e.g. youtube.com)';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof cb === 'function') cb({ ok: false, error: msg });
+            return;
+        }
+        touchDeviceLastSeen(auth.token);
+        launchWindowsTarget(safeUrl);
+        addActivity(auth.info.name, 'workspace', `Opened URL "${safeUrl}"`);
+        await emitAdminUpdate();
+        const msg = IS_WINDOWS ? 'Opened link on PC' : `Simulated opening ${safeUrl}`;
+        socket.emit('command_status', { success: true, message: msg });
+        if (typeof cb === 'function') cb({ ok: true, url: safeUrl, message: msg });
+    });
+
+    socket.on('system_stats_get', async (ack) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        const stats = await winCtrl.getSystemStats();
+        if (typeof ack === 'function') ack(stats);
+    });
+
+    socket.on('running_apps_get', async (ack) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, apps: [], error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            if (typeof ack === 'function') ack({ ok: false, apps: [], error: 'Restricted by PC owner.' });
+            return;
+        }
+        const res = await winCtrl.getRunningApps();
+        if (typeof ack === 'function') ack(res);
+    });
+
+    socket.on('running_app_action', async (payload, ack) => {
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        if (!auth.info.permissions.canLockSleep) {
+            const msg = 'Your role does not allow managing PC windows.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof ack === 'function') ack({ ok: false, error: msg });
+            return;
+        }
+        const pid = Number(payload?.pid);
+        const action = payload?.action === 'close' ? 'close' : payload?.action === 'focus' ? 'focus' : null;
+        if (!isValidAppPid(pid) || !action) {
+            if (typeof ack === 'function') ack({ ok: false, error: 'Invalid window request.' });
+            return;
+        }
+        const res = await winCtrl.manageRunningApp(pid, action);
+        if (res.ok) {
+            const verb = action === 'focus' ? 'Focused' : 'Closed';
+            addActivity(auth.info.name, 'workspace', `${verb} PC window "${res.name || res.title || pid}"`);
+            await emitAdminUpdate();
+            socket.emit('command_status', {
+                success: true,
+                message: `${verb} ${res.name || 'window'}`
+            });
+        } else {
+            socket.emit('command_status', { success: false, message: res.error || 'Could not update window' });
+        }
+        if (typeof ack === 'function') ack(res);
+    });
+
+    socket.on('sleep_timer_set', async (payload, ack) => {
+        const cb = typeof payload === 'function' ? payload : ack;
+        const auth = getAuthDevice();
+        if (!auth) {
+            socket.emit('auth_required');
+            if (typeof cb === 'function') cb({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        const check = normalizeSleepTimerRequest(payload, auth.info.permissions);
+        if (!check.ok) {
+            if (check.denied) {
+                addActivity(auth.info.name, 'denied', `Blocked timer "${payload?.action}" (permission denied)`);
+                await emitAdminUpdate();
+            }
+            socket.emit('command_status', { success: false, message: check.error });
+            if (typeof cb === 'function') cb({ ok: false, error: check.error });
+            return;
+        }
+
+        if (check.cancel) {
+            clearActiveSleepTimer();
+            const timerPayload = getSleepTimerPayload();
+            addActivity(auth.info.name, 'power', 'Cancelled sleep timer');
+            broadcastToAuthedDevices('sleep_timer_update', timerPayload);
+            await emitAdminUpdate();
+            socket.emit('command_status', { success: true, message: 'Sleep timer cancelled' });
+            if (typeof cb === 'function') cb({ ok: true, timer: timerPayload });
+            return;
+        }
+
+        const timerPayload = scheduleSleepTimer({
+            minutes: check.minutes,
+            action: check.action,
+            setBy: auth.info.name
+        });
+        const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+        const actionLabel = labelMap[check.action] || check.action;
+        addActivity(auth.info.name, 'power', `Scheduled ${actionLabel} in ${check.minutes}m`);
+        broadcastToAuthedDevices('sleep_timer_update', timerPayload);
+        await emitAdminUpdate();
+        socket.emit('command_status', {
+            success: true,
+            message: `${actionLabel} scheduled in ${check.minutes}m`
+        });
+        if (typeof cb === 'function') cb({ ok: true, timer: timerPayload });
+    });
+
     socket.on('disconnect', async () => {
         socketLastLaunch.delete(socket.id);
         socketLastPower.delete(socket.id);
@@ -1974,8 +2385,8 @@ io.on('connection', (socket) => {
     });
 });
 
-process.on('SIGINT', () => { winCtrl.shutdown(); process.exit(0); });
-process.on('SIGTERM', () => { winCtrl.shutdown(); process.exit(0); });
+process.on('SIGINT', () => { clearActiveSleepTimer(); winCtrl.shutdown(); process.exit(0); });
+process.on('SIGTERM', () => { clearActiveSleepTimer(); winCtrl.shutdown(); process.exit(0); });
 
 // Clean up expired admin sessions & stale rate limits hourly
 setInterval(() => {

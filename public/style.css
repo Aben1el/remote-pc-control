@@ -2113,3 +2113,456 @@ button.status {
 .mobile-body {
     padding-bottom: max(92px, calc(72px + env(safe-area-inset-bottom)));
 }
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.section-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.section-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+/* Active Sleep Timer Banner & Header Indicator */
+.btn-edit.timer-running {
+    border-color: rgba(251, 191, 36, 0.4);
+    background: rgba(251, 191, 36, 0.12);
+    color: var(--warning);
+    font-variant-numeric: tabular-nums;
+}
+
+.timer-active-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.25);
+}
+
+.timer-banner-copy {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--warning);
+    font-variant-numeric: tabular-nums;
+}
+
+.btn-timer-cancel {
+    color: var(--warning);
+    border-color: rgba(251, 191, 36, 0.3);
+}
+
+/* Media Transport & Brightness */
+.media-transport-row {
+    display: grid;
+    grid-template-columns: 1fr 1.35fr 1fr;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.btn-media {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 10px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--glass-border);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.btn-media-primary {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: var(--glass-highlight);
+    font-weight: 600;
+}
+
+.btn-media:active:not(:disabled) {
+    transform: scale(0.97);
+}
+
+.btn-media:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.brightness-controls-row {
+    margin-top: 10px;
+}
+
+.brightness-controls-row.is-unsupported {
+    opacity: 0.48;
+}
+
+.brightness-glyph {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--glass-border);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.brightness-readout {
+    min-width: 44px;
+    text-align: right;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.shortcuts-strip {
+    margin-top: 12px;
+}
+
+/* System Vitals & Two-Way Clipboard */
+.system-vitals-line {
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+}
+
+.clipboard-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.clipboard-input {
+    padding: 11px 13px;
+}
+
+.btn-display-off {
+    grid-column: span 2;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    min-height: 54px;
+    width: 100%;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.035);
+    border-color: var(--glass-border);
+}
+
+.display-off-sublabel {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+}
+
+.clipboard-actions-row {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+}
+
+.btn-clipboard {
+    min-height: 44px;
+    padding: 10px 8px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--glass-border);
+    color: var(--text-primary);
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-clipboard-accent {
+    background: rgba(74, 222, 128, 0.12);
+    border-color: rgba(74, 222, 128, 0.3);
+    color: #bbf7d0;
+}
+
+.btn-clipboard:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.clipboard-preview-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid var(--glass-border);
+}
+
+.clipboard-preview-text {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+}
+
+/* Sleep Timer Modal */
+.timer-modal-active {
+    padding: 14px;
+    border-radius: var(--radius-md);
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.25);
+    text-align: center;
+    margin-bottom: 16px;
+}
+
+.timer-modal-countdown {
+    font-size: 2rem;
+    font-weight: 700;
+    color: var(--warning);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+}
+
+.timer-modal-status {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    margin: 2px 0 10px;
+}
+
+.timer-presets-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.timer-chip {
+    min-height: 44px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--glass-border);
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+
+.timer-chip.active {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: var(--glass-highlight);
+    color: var(--text-primary);
+}
+
+.timer-action-segment {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+    margin-bottom: 0;
+}
+
+/* PC Screen Peek Modal */
+.screen-modal-content {
+    max-width: 640px;
+}
+
+.screen-preview-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid var(--glass-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.screen-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    cursor: crosshair;
+}
+
+.screen-tap-dot {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    margin-left: -11px;
+    margin-top: -11px;
+    border-radius: 50%;
+    border: 2px solid #4ade80;
+    background: rgba(74, 222, 128, 0.25);
+    pointer-events: none;
+    box-shadow: 0 0 12px rgba(74, 222, 128, 0.5);
+}
+
+.screen-placeholder {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    padding: 16px;
+    text-align: center;
+}
+
+.screen-status-text {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    margin: 10px 0 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+.screen-actions-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+}
+
+.screen-actions-row .btn {
+    padding: 12px 8px;
+    min-height: 44px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.btn.is-active-toggle {
+    background: rgba(74, 222, 128, 0.14);
+    border-color: rgba(74, 222, 128, 0.36);
+    color: var(--success);
+}
+
+/* Running Apps Modal */
+.running-apps-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    max-height: 54vh;
+    padding-right: 2px;
+}
+
+.running-app-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 12px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+}
+
+.running-app-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.running-app-title {
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.running-app-proc {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.running-app-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* Admin System Snapshot Card */
+.admin-vitals-card {
+    margin-top: 16px;
+}
+
+.admin-vitals-row {
+    font-size: 0.88rem;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
+}
+
+.admin-timer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.25);
+    font-size: 0.82rem;
+    color: var(--warning);
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-timer-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.admin-timer-select {
+    width: auto;
+    min-width: 120px;
+    flex: 1;
+}
+
+@media (max-width: 400px) {
+    .screen-actions-row {
+        grid-template-columns: 1fr;
+    }
+    .btn-clipboard {
+        font-size: 0.76rem;
+        padding: 9px 6px;
+    }
+}

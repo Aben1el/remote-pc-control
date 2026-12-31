@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#050608">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=20">
+    <link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
     <div class="background-glow"></div>
@@ -18,8 +18,8 @@
         <!-- ADMIN PASSWORD GATE (Hidden unless password is set) -->
         <section id="admin-auth-screen" class="glass-panel lock-panel hidden">
             <div class="lock-icon" aria-hidden="true">🔒</div>
-            <h1 class="lock-title">Admin Dashboard Locked</h1>
-            <p class="lock-subtitle">Enter your admin password to manage pairing, devices, and permissions.</p>
+            <h1 id="admin-auth-title" class="lock-title">Admin Dashboard Locked</h1>
+            <p id="admin-auth-subtitle" class="lock-subtitle">Enter your admin password to manage pairing, devices, and permissions.</p>
             <div class="field-group">
                 <label class="field-label" for="admin-login-password">Admin Password</label>
                 <input
@@ -136,6 +136,34 @@
                             <input type="checkbox" id="toggle-embed-code">
                         </label>
                         <p id="qr-mode-hint" class="helper-text" style="text-align: center;">Scan with your phone camera to connect directly.</p>
+                    </div>
+                </div>
+
+                <div class="glass-panel admin-vitals-card">
+                    <div class="section-header">
+                        <h2>PC Vitals &amp; Scheduled Timer</h2>
+                        <button type="button" id="admin-refresh-stats" class="btn-edit">Refresh</button>
+                    </div>
+                    <p id="admin-vitals-text" class="admin-vitals-row">Checking PC metrics…</p>
+                    <div id="admin-timer-bar" class="admin-timer-bar hidden">
+                        <span id="admin-timer-text">No scheduled timer</span>
+                        <button type="button" id="admin-cancel-timer" class="btn-danger-sm">Cancel Timer</button>
+                    </div>
+                    <div class="admin-timer-controls">
+                        <select id="admin-timer-minutes" class="select-input admin-timer-select" aria-label="Timer duration">
+                            <option value="15">15 min</option>
+                            <option value="30" selected>30 min</option>
+                            <option value="45">45 min</option>
+                            <option value="60">1 hour</option>
+                            <option value="120">2 hours</option>
+                        </select>
+                        <select id="admin-timer-action" class="select-input admin-timer-select" aria-label="Timer action">
+                            <option value="sleep">Sleep</option>
+                            <option value="privacy_lock">Privacy Lock</option>
+                            <option value="display_off">Screen Off</option>
+                            <option value="shutdown">Shut Down</option>
+                        </select>
+                        <button type="button" id="admin-start-timer" class="btn-save-sm">Start Timer</button>
                     </div>
                 </div>
             </section>
@@ -363,7 +391,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app-picker.js?v=20"></script>
-    <script src="admin.js?v=20"></script>
+    <script src="app-picker.js?v=24"></script>
+    <script src="admin.js?v=24"></script>
 </body>
 </html>

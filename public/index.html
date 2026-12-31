@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=21">
+    <link rel="stylesheet" href="style.css?v=24">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -113,8 +113,18 @@
             <main class="controls-grid">
                 <section class="glass-panel control-section">
                     <div class="section-header">
-                        <h2>Power</h2>
-                        <span id="power-hint" class="section-hint"></span>
+                        <div class="section-title-group">
+                            <h2>Power</h2>
+                            <span id="power-hint" class="section-hint"></span>
+                        </div>
+                        <div class="section-actions">
+                            <button type="button" class="btn-edit" id="open-screen-btn" data-perm="canLockSleep">Screen</button>
+                            <button type="button" class="btn-edit" id="open-timer-btn" data-perm="canLockSleep">Timer</button>
+                        </div>
+                    </div>
+                    <div id="sleep-timer-banner" class="timer-active-bar hidden">
+                        <span id="sleep-timer-banner-text" class="timer-banner-copy">Sleep in 30:00</span>
+                        <button type="button" id="banner-cancel-timer-btn" class="btn-edit btn-timer-cancel">Cancel</button>
                     </div>
                     <div class="button-grid power-grid">
                         <button type="button" class="btn btn-power btn-sleep" data-action="sleep" data-label="Sleep" data-perm="canLockSleep">
@@ -161,6 +171,15 @@
                                 </span>
                             </button>
                         </div>
+                        <button type="button" id="display-off-btn" class="btn btn-display-off" data-perm="canLockSleep">
+                            <span class="btn-glyph" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/><line x1="6" y1="8" x2="18" y2="14"/></svg>
+                            </span>
+                            <span class="btn-wake-copy">
+                                <span class="btn-label">Screen Off</span>
+                                <span class="btn-sublabel display-off-sublabel">Monitor sleep · PC stays running</span>
+                            </span>
+                        </button>
                         <button type="button" id="wake-pc-btn" class="btn btn-wake" data-perm="canLockSleep">
                             <span class="btn-glyph" aria-hidden="true">
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -173,11 +192,25 @@
                     </div>
                 </section>
 
-                <!-- Volume & Mute Card -->
+                <!-- Media, Volume & Display Brightness Card -->
                 <section class="glass-panel control-section">
                     <div class="section-header">
-                        <h2>Volume</h2>
+                        <h2>Media &amp; Display</h2>
                         <span id="volume-level-label" class="volume-readout">50%</span>
+                    </div>
+                    <div class="media-transport-row">
+                        <button type="button" class="btn-media" data-media="prev" aria-label="Previous track">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+                            <span>Prev</span>
+                        </button>
+                        <button type="button" class="btn-media btn-media-primary" data-media="play_pause" aria-label="Play or pause media">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                            <span>Play / Pause</span>
+                        </button>
+                        <button type="button" class="btn-media" data-media="next" aria-label="Next track">
+                            <span>Next</span>
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                        </button>
                     </div>
                     <div class="volume-controls-row">
                         <button type="button" id="volume-mute-btn" class="btn-volume-icon" aria-label="Mute or unmute PC" title="Mute">
@@ -187,6 +220,20 @@
                         <button type="button" id="volume-down-btn" class="btn-volume-step" aria-label="Volume down">−</button>
                         <input type="range" id="volume-slider" class="volume-slider" min="0" max="100" value="50" aria-label="PC volume">
                         <button type="button" id="volume-up-btn" class="btn-volume-step" aria-label="Volume up">+</button>
+                    </div>
+                    <div id="brightness-controls-row" class="volume-controls-row brightness-controls-row">
+                        <span class="brightness-glyph" aria-hidden="true" title="Display Brightness">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                        </span>
+                        <input type="range" id="brightness-slider" class="volume-slider" min="0" max="100" value="75" aria-label="Display brightness">
+                        <span id="brightness-level-label" class="brightness-readout">Auto</span>
+                    </div>
+                    <div class="quick-keys-strip shortcuts-strip">
+                        <button type="button" class="btn-quick-key btn-shortcut" data-shortcut="desktop" data-perm="canLockSleep">Desktop</button>
+                        <button type="button" class="btn-quick-key btn-shortcut" data-shortcut="alttab" data-perm="canLockSleep">Switch App</button>
+                        <button type="button" class="btn-quick-key btn-shortcut" data-shortcut="paste" data-perm="canLockSleep">Paste</button>
+                        <button type="button" class="btn-quick-key btn-shortcut" data-shortcut="undo" data-perm="canLockSleep">Undo</button>
+                        <button type="button" class="btn-quick-key btn-shortcut" data-shortcut="screenshot" data-perm="canLockSleep">Screenshot</button>
                     </div>
                 </section>
 
@@ -219,6 +266,31 @@
                         <button type="button" class="btn-quick-key" data-key="down">↓</button>
                         <button type="button" class="btn-quick-key" data-key="up">↑</button>
                         <button type="button" class="btn-quick-key" data-key="right">→</button>
+                    </div>
+                </section>
+
+                <section class="glass-panel control-section">
+                    <div class="section-header">
+                        <h2>System &amp; Clipboard</h2>
+                        <div class="section-actions">
+                            <button type="button" class="btn-edit" id="open-apps-btn" data-perm="canLockSleep">Apps</button>
+                            <button type="button" class="btn-edit" id="refresh-stats-btn">Refresh</button>
+                        </div>
+                    </div>
+                    <p id="system-vitals-line" class="system-vitals-line">Checking PC status…</p>
+                    <div class="clipboard-box">
+                        <label class="sr-only" for="clipboard-input">Text or website link for PC</label>
+                        <input type="text" id="clipboard-input" class="text-input clipboard-input" placeholder="Text or website link for PC…" maxlength="20000" autocomplete="off">
+                        <div class="clipboard-actions-row">
+                            <button type="button" id="clipboard-send-btn" class="btn-clipboard" data-perm="canLockSleep">Copy to PC</button>
+                            <button type="button" id="clipboard-paste-btn" class="btn-clipboard btn-clipboard-accent" data-perm="canLockSleep">Send &amp; Paste</button>
+                            <button type="button" id="clipboard-open-url-btn" class="btn-clipboard" data-perm="canLockSleep">Open URL</button>
+                            <button type="button" id="clipboard-pull-btn" class="btn-clipboard" data-perm="canLockSleep">Get from PC</button>
+                        </div>
+                        <div id="clipboard-preview-row" class="clipboard-preview-row hidden">
+                            <span id="clipboard-preview-text" class="clipboard-preview-text"></span>
+                            <button type="button" id="clipboard-copy-local-btn" class="btn-edit">Copy</button>
+                        </div>
                     </div>
                 </section>
 
@@ -348,8 +420,82 @@
         </div>
     </div>
 
+    <!-- Sleep Timer Modal -->
+    <div id="sleep-timer-modal" class="modal hidden">
+        <div class="modal-content glass-panel confirm-modal-content">
+            <div class="modal-header">
+                <h3>Sleep Timer</h3>
+                <button type="button" class="btn-close" id="close-timer-modal" aria-label="Close">&times;</button>
+            </div>
+            <div id="timer-modal-active" class="timer-modal-active hidden">
+                <div id="timer-modal-countdown" class="timer-modal-countdown">30:00</div>
+                <p id="timer-modal-status" class="timer-modal-status">Sleep scheduled</p>
+                <button type="button" id="timer-cancel-btn" class="btn btn-danger full-width-btn">Cancel Active Timer</button>
+            </div>
+            <p class="field-label" style="margin-bottom: 8px;">Run after</p>
+            <div class="timer-presets-row" role="group" aria-label="Timer duration presets">
+                <button type="button" class="timer-chip" data-mins="15">15m</button>
+                <button type="button" class="timer-chip active" data-mins="30">30m</button>
+                <button type="button" class="timer-chip" data-mins="45">45m</button>
+                <button type="button" class="timer-chip" data-mins="60">1h</button>
+                <button type="button" class="timer-chip" data-mins="120">2h</button>
+            </div>
+            <div class="field-group compact-group">
+                <label class="field-label" for="timer-custom-minutes">Minutes (1 – 480)</label>
+                <input type="number" id="timer-custom-minutes" class="text-input" min="1" max="480" value="30" inputmode="numeric">
+            </div>
+            <p class="field-label" style="margin: 12px 0 8px;">Action</p>
+            <div class="segmented-control timer-action-segment" role="group" aria-label="Scheduled timer action">
+                <button type="button" class="segment-btn timer-action-btn active" data-timer-action="sleep" data-perm="canLockSleep">Sleep</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="privacy_lock" data-perm="canLockSleep">Privacy Lock</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="display_off" data-perm="canLockSleep">Screen Off</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="shutdown" data-perm="canShutdown">Shut Down</button>
+            </div>
+            <div class="modal-actions">
+                <button type="button" id="timer-start-btn" class="btn btn-save">Start Timer</button>
+                <button type="button" id="timer-close-btn" class="btn btn-cancel">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live PC Screen Peek Modal -->
+    <div id="screen-modal" class="modal hidden">
+        <div class="modal-content screen-modal-content glass-panel">
+            <div class="modal-header">
+                <h3>PC Screen</h3>
+                <button type="button" class="btn-close" id="close-screen-modal" aria-label="Close">&times;</button>
+            </div>
+            <div class="screen-preview-frame" id="screen-preview-frame">
+                <img id="screen-preview-img" class="screen-preview-img hidden" alt="PC Screen Preview — tap to click on PC" referrerpolicy="no-referrer">
+                <div id="screen-tap-dot" class="screen-tap-dot hidden" aria-hidden="true"></div>
+                <div id="screen-placeholder" class="screen-placeholder">Capturing PC screen…</div>
+            </div>
+            <p id="screen-status-text" class="screen-status-text">Ready · Tap image to click on PC</p>
+            <div class="screen-actions-row">
+                <button type="button" id="screen-refresh-btn" class="btn btn-save">Refresh</button>
+                <button type="button" id="screen-auto-btn" class="btn btn-subtle">Auto (3s): Off</button>
+                <button type="button" id="screen-privacy-btn" class="btn btn-subtle">Privacy Lock</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Running Apps Modal -->
+    <div id="running-apps-modal" class="modal hidden">
+        <div class="modal-content picker-modal-content glass-panel">
+            <div class="modal-header">
+                <h3>Open Windows on PC</h3>
+                <div class="section-actions">
+                    <button type="button" class="btn-edit" id="apps-refresh-btn">Refresh</button>
+                    <button type="button" class="btn-close" id="close-apps-modal" aria-label="Close">&times;</button>
+                </div>
+            </div>
+            <p id="running-apps-status" class="modal-note" style="margin-top: 0;">Focus or close open application windows on your PC.</p>
+            <div id="running-apps-list" class="running-apps-list"></div>
+        </div>
+    </div>
+
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app-picker.js?v=21"></script>
-    <script src="app.js?v=21"></script>
+    <script src="app-picker.js?v=24"></script>
+    <script src="app.js?v=24"></script>
 </body>
 </html>

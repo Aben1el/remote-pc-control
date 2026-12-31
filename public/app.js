@@ -104,14 +104,21 @@ document.addEventListener('DOMContentLoaded', () => {
         privacyLocked: false,
         volume: 50,
         muted: false,
+        brightness: 75,
+        brightnessSupported: true,
+        sleepTimer: { active: false, endsAt: null, action: null, setBy: null, remainingSeconds: 0 },
+        systemStats: null,
+        pulledClipboard: '',
         activeScope: 'shared', // 'shared' | 'personal'
         draftWorkspaces: {}
     };
+    let selectedTimerAction = 'sleep';
 
-    // Privacy Lock, Volume & Trackpad elements
+    // Privacy Lock, Volume, Media, Brightness & Trackpad elements
     const privacyLockBtn = document.getElementById('privacy-lock-btn');
     const unlockPcBtn = document.getElementById('unlock-pc-btn');
     const unlockPcSub = document.getElementById('unlock-pc-sub');
+    const displayOffBtn = document.getElementById('display-off-btn');
     const volumeSlider = document.getElementById('volume-slider');
     const volumeLevelLabel = document.getElementById('volume-level-label');
     const volumeMuteBtn = document.getElementById('volume-mute-btn');
@@ -119,6 +126,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const volumeIconOff = document.getElementById('volume-icon-off');
     const volumeDownBtn = document.getElementById('volume-down-btn');
     const volumeUpBtn = document.getElementById('volume-up-btn');
+    const brightnessControlsRow = document.getElementById('brightness-controls-row');
+    const brightnessSlider = document.getElementById('brightness-slider');
+    const brightnessLevelLabel = document.getElementById('brightness-level-label');
     const trackpadModal = document.getElementById('trackpad-modal');
     const expandTrackpadBtn = document.getElementById('expand-trackpad-btn');
     const closeTrackpadModal = document.getElementById('close-trackpad-modal');
@@ -128,6 +138,51 @@ document.addEventListener('DOMContentLoaded', () => {
     const remoteKbSend = document.getElementById('remote-kb-send');
     const modalKbInput = document.getElementById('modal-kb-input');
     const modalKbSend = document.getElementById('modal-kb-send');
+
+    // System, Clipboard, Screen Peek, Sleep Timer, Running Apps elements
+    const openScreenBtn = document.getElementById('open-screen-btn');
+    const openTimerBtn = document.getElementById('open-timer-btn');
+    const sleepTimerBanner = document.getElementById('sleep-timer-banner');
+    const sleepTimerBannerText = document.getElementById('sleep-timer-banner-text');
+    const bannerCancelTimerBtn = document.getElementById('banner-cancel-timer-btn');
+    const openAppsBtn = document.getElementById('open-apps-btn');
+    const refreshStatsBtn = document.getElementById('refresh-stats-btn');
+    const systemVitalsLine = document.getElementById('system-vitals-line');
+    const clipboardInput = document.getElementById('clipboard-input');
+    const clipboardSendBtn = document.getElementById('clipboard-send-btn');
+    const clipboardPasteBtn = document.getElementById('clipboard-paste-btn');
+    const clipboardOpenUrlBtn = document.getElementById('clipboard-open-url-btn');
+    const clipboardPullBtn = document.getElementById('clipboard-pull-btn');
+    const clipboardPreviewRow = document.getElementById('clipboard-preview-row');
+    const clipboardPreviewText = document.getElementById('clipboard-preview-text');
+    const clipboardCopyLocalBtn = document.getElementById('clipboard-copy-local-btn');
+
+    const sleepTimerModal = document.getElementById('sleep-timer-modal');
+    const closeTimerModal = document.getElementById('close-timer-modal');
+    const timerModalActive = document.getElementById('timer-modal-active');
+    const timerModalCountdown = document.getElementById('timer-modal-countdown');
+    const timerModalStatus = document.getElementById('timer-modal-status');
+    const timerCancelBtn = document.getElementById('timer-cancel-btn');
+    const timerCustomMinutes = document.getElementById('timer-custom-minutes');
+    const timerStartBtn = document.getElementById('timer-start-btn');
+    const timerCloseBtn = document.getElementById('timer-close-btn');
+
+    const screenModal = document.getElementById('screen-modal');
+    const closeScreenModal = document.getElementById('close-screen-modal');
+    const screenPreviewFrame = document.getElementById('screen-preview-frame');
+    const screenPreviewImg = document.getElementById('screen-preview-img');
+    const screenTapDot = document.getElementById('screen-tap-dot');
+    const screenPlaceholder = document.getElementById('screen-placeholder');
+    const screenStatusText = document.getElementById('screen-status-text');
+    const screenRefreshBtn = document.getElementById('screen-refresh-btn');
+    const screenAutoBtn = document.getElementById('screen-auto-btn');
+    const screenPrivacyBtn = document.getElementById('screen-privacy-btn');
+
+    const runningAppsModal = document.getElementById('running-apps-modal');
+    const closeAppsModal = document.getElementById('close-apps-modal');
+    const appsRefreshBtn = document.getElementById('apps-refresh-btn');
+    const runningAppsStatus = document.getElementById('running-apps-status');
+    const runningAppsList = document.getElementById('running-apps-list');
 
     let isPairing = false;
     let pairTimeoutId = null;
@@ -467,12 +522,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof payload.privacyLocked === 'boolean') state.privacyLocked = payload.privacyLocked;
         if (typeof payload.volume === 'number') state.volume = payload.volume;
         if (typeof payload.muted === 'boolean') state.muted = payload.muted;
+        if (payload.sleepTimer && typeof payload.sleepTimer === 'object') {
+            state.sleepTimer = payload.sleepTimer;
+        }
 
         const canWake = Boolean(perms.canLockSleep || perms.canShutdown);
         syncWolToAndroid(payload.wol, canWake);
 
         updatePrivacyUi();
         updateVolumeUi();
+        updateBrightnessUi();
+        updateSleepTimerUi();
         updatePowerControls();
         updateWorkspaceTabs();
         renderWorkspaces();
@@ -486,6 +546,10 @@ document.addEventListener('DOMContentLoaded', () => {
             unlockPcSub.textContent = locked
                 ? 'PC is locked · Tap for fingerprint'
                 : 'Opens Privacy Lock · Fingerprint';
+        }
+        if (screenPrivacyBtn) {
+            screenPrivacyBtn.textContent = locked ? 'Unlock PC' : 'Privacy Lock';
+            screenPrivacyBtn.classList.toggle('is-active-toggle', locked);
         }
     }
 
@@ -504,6 +568,30 @@ document.addEventListener('DOMContentLoaded', () => {
         if (volumeIconOff) volumeIconOff.classList.toggle('hidden', !muted);
     }
 
+    function updateBrightnessUi() {
+        const supported = state.brightnessSupported !== false;
+        if (brightnessControlsRow) {
+            brightnessControlsRow.classList.toggle('is-unsupported', !supported);
+        }
+        if (!supported) {
+            if (brightnessLevelLabel) brightnessLevelLabel.textContent = 'N/A';
+            if (brightnessSlider) brightnessSlider.disabled = true;
+            return;
+        }
+        const lvl = typeof state.brightness === 'number'
+            ? Math.max(0, Math.min(100, Math.round(state.brightness)))
+            : 75;
+        if (brightnessSlider) {
+            brightnessSlider.disabled = !isConnected;
+            if (document.activeElement !== brightnessSlider) {
+                brightnessSlider.value = String(lvl);
+            }
+        }
+        if (brightnessLevelLabel) {
+            brightnessLevelLabel.textContent = typeof state.brightness === 'number' ? `${lvl}%` : 'Auto';
+        }
+    }
+
     function updatePowerControls() {
         const perms = getPerms();
         document.querySelectorAll('.power-grid .btn[data-action]').forEach((btn) => {
@@ -513,12 +601,48 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.classList.toggle('btn-restricted', !allowed);
         });
 
-        [privacyLockBtn, unlockPcBtn].forEach((btn) => {
+        [privacyLockBtn, unlockPcBtn, displayOffBtn, openScreenBtn, openAppsBtn, clipboardSendBtn, clipboardPasteBtn, clipboardOpenUrlBtn, clipboardPullBtn].forEach((btn) => {
             if (!btn) return;
-            const allowed = Boolean(perms.canLockSleep);
+            const permKey = btn.dataset.perm || 'canLockSleep';
+            const allowed = Boolean(perms[permKey]);
             btn.disabled = !isConnected || !allowed;
             btn.classList.toggle('btn-restricted', !allowed);
         });
+
+        const canUseAnyTimer = Boolean(perms.canLockSleep || perms.canShutdown);
+        if (openTimerBtn) {
+            openTimerBtn.disabled = !isConnected || !canUseAnyTimer;
+            openTimerBtn.classList.toggle('btn-restricted', !canUseAnyTimer);
+        }
+
+        document.querySelectorAll('.btn-shortcut[data-perm], .timer-action-btn[data-perm]').forEach((btn) => {
+            const permKey = btn.dataset.perm;
+            const allowed = permKey ? Boolean(perms[permKey]) : true;
+            btn.disabled = !isConnected || !allowed;
+            btn.classList.toggle('btn-restricted', !allowed);
+        });
+
+        // Reset selected timer action if current choice is no longer permitted
+        if (selectedTimerAction === 'shutdown' && !perms.canShutdown) {
+            selectedTimerAction = 'sleep';
+        } else if (selectedTimerAction !== 'shutdown' && !perms.canLockSleep && perms.canShutdown) {
+            selectedTimerAction = 'shutdown';
+        }
+        document.querySelectorAll('.timer-action-btn[data-timer-action]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.timerAction === selectedTimerAction);
+        });
+        if (timerStartBtn) {
+            timerStartBtn.disabled = !isConnected || !canUseAnyTimer;
+        }
+
+        document.querySelectorAll('.btn-media').forEach((btn) => {
+            btn.disabled = !isConnected;
+        });
+
+        if (refreshStatsBtn) refreshStatsBtn.disabled = !isConnected;
+        if (brightnessSlider) {
+            brightnessSlider.disabled = !isConnected || state.brightnessSupported === false;
+        }
 
         // Wake PC stays enabled even when the PC is asleep/offline!
         const canWake = Boolean(perms.canLockSleep || perms.canShutdown);
@@ -527,7 +651,7 @@ document.addEventListener('DOMContentLoaded', () => {
             wakePcBtn.classList.toggle('btn-restricted', !canWake);
         }
         if (bannerWakeBtn) {
-            bannerWakeBtn.classList.toggle('hidden', !hasNativeWol && !canWake);
+            bannerWakeBtn.classList.toggle('hidden', !hasNativeWol || !canWake);
         }
 
         if (!perms.canLockSleep && !perms.canShutdown) {
@@ -660,6 +784,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updatePowerControls();
         updateWorkspaceTabs();
         renderWorkspaces();
+        stopScreenAutoRefresh();
 
         if (isPairing) {
             clearTimeout(pairTimeoutId);
@@ -798,6 +923,7 @@ document.addEventListener('DOMContentLoaded', () => {
             applyDeviceState(payload);
         }
         showDashboard();
+        fetchSystemStats();
         showToast('Device linked!');
     });
 
@@ -818,6 +944,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setConnStatus('online', 'Connected to PC');
         applyDeviceState(payload);
         showDashboard();
+        fetchSystemStats();
     });
 
     socket.on('auth_required', () => {
@@ -1222,12 +1349,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Backdrop tap & Escape key closing + Android Back Button hook
-    const MODAL_STACK = [confirmModal, appPickerModal, trackpadModal, renameModal, modal];
+    const MODAL_STACK = [
+        confirmModal,
+        appPickerModal,
+        sleepTimerModal,
+        screenModal,
+        runningAppsModal,
+        trackpadModal,
+        renameModal,
+        modal
+    ];
     MODAL_STACK.forEach((m) => {
         if (!m) return;
         m.addEventListener('click', (e) => {
             if (e.target === m) {
                 if (m === confirmModal) confirmCancel.click();
+                else if (m === screenModal) closeScreenModalView();
                 else m.classList.add('hidden');
             }
         });
@@ -1235,8 +1372,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function closeTopModal() {
         for (const m of MODAL_STACK) {
-            if (!m.classList.contains('hidden')) {
+            if (m && !m.classList.contains('hidden')) {
                 if (m === confirmModal) confirmCancel.click();
+                else if (m === screenModal) closeScreenModalView();
                 else m.classList.add('hidden');
                 return true;
             }
@@ -1311,6 +1449,21 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             haptic(20);
             socket.emit('privacy_lock');
+        });
+    }
+
+    if (displayOffBtn) {
+        displayOffBtn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline — cannot sleep display', true);
+                return;
+            }
+            if (!getPerms().canLockSleep) {
+                showToast('Restricted by PC owner', true);
+                return;
+            }
+            haptic(16);
+            socket.emit('power_action', 'display_off');
         });
     }
 
@@ -1586,6 +1739,619 @@ document.addEventListener('DOMContentLoaded', () => {
             socket.emit('keyboard_key', { key: btn.dataset.key });
         });
     });
+
+    // Media Transport & Quick PC Shortcuts
+    document.querySelectorAll('.btn-media[data-media]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline', true);
+                return;
+            }
+            haptic(12);
+            socket.emit('media_action', { action: btn.dataset.media });
+        });
+    });
+
+    document.querySelectorAll('.btn-shortcut[data-shortcut]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (!isConnected) {
+                showToast('Offline', true);
+                return;
+            }
+            if (!getPerms().canLockSleep) {
+                showToast('Restricted by PC owner', true);
+                return;
+            }
+            haptic(12);
+            socket.emit('system_shortcut', { name: btn.dataset.shortcut });
+        });
+    });
+
+    // Display Brightness Slider (throttled)
+    let brightnessTimer = null;
+    let pendingBrightness = null;
+    function queueBrightnessSend(level, immediate = false) {
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(level) || 0)));
+        state.brightness = clamped;
+        updateBrightnessUi();
+        if (!isConnected) return;
+        const sendNow = (val) => {
+            socket.emit('brightness_set', { level: val }, (res) => {
+                if (res && typeof res.supported === 'boolean') {
+                    state.brightnessSupported = res.supported;
+                    if (typeof res.level === 'number') state.brightness = res.level;
+                    updateBrightnessUi();
+                }
+            });
+        };
+        if (immediate) {
+            clearTimeout(brightnessTimer);
+            brightnessTimer = null;
+            pendingBrightness = null;
+            sendNow(clamped);
+            return;
+        }
+        pendingBrightness = clamped;
+        if (!brightnessTimer) {
+            brightnessTimer = setTimeout(() => {
+                brightnessTimer = null;
+                if (pendingBrightness !== null) {
+                    const val = pendingBrightness;
+                    pendingBrightness = null;
+                    sendNow(val);
+                }
+            }, 90);
+        }
+    }
+
+    if (brightnessSlider) {
+        brightnessSlider.addEventListener('input', () => queueBrightnessSend(brightnessSlider.value, false));
+        brightnessSlider.addEventListener('change', () => queueBrightnessSend(brightnessSlider.value, true));
+    }
+
+    socket.on('brightness_state', (data) => {
+        if (!data) return;
+        if (typeof data.supported === 'boolean') state.brightnessSupported = data.supported;
+        if (typeof data.level === 'number') state.brightness = data.level;
+        updateBrightnessUi();
+    });
+
+    // System Vitals & Refresh
+    function formatUptimeShort(seconds) {
+        const s = Math.max(0, Math.floor(Number(seconds) || 0));
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (d > 0) return `${d}d ${h}h`;
+        if (h > 0) return `${h}h ${m}m`;
+        if (m > 0) return `${m}m`;
+        return `${s}s`;
+    }
+
+    function renderSystemVitals(stats) {
+        if (!systemVitalsLine) return;
+        if (!stats || !stats.ok) {
+            if (!state.systemStats) {
+                systemVitalsLine.textContent = isConnected ? 'PC status ready — tap Refresh' : 'Offline';
+            }
+            return;
+        }
+        const parts = [];
+        if (typeof stats.cpuPct === 'number') parts.push(`CPU ${stats.cpuPct}%`);
+        if (typeof stats.ramUsedGb === 'number' && typeof stats.ramTotalGb === 'number') {
+            parts.push(`RAM ${stats.ramUsedGb}/${stats.ramTotalGb} GB`);
+        }
+        if (typeof stats.diskFreeGb === 'number') parts.push(`C: ${stats.diskFreeGb} GB free`);
+        if (typeof stats.batteryPct === 'number') {
+            parts.push(`Bat ${stats.batteryPct}%${stats.batteryCharging ? ' +' : ''}`);
+        }
+        if (typeof stats.uptimeSeconds === 'number') {
+            parts.push(`Up ${formatUptimeShort(stats.uptimeSeconds)}`);
+        }
+        systemVitalsLine.textContent = parts.length ? parts.join(' · ') : 'PC Online';
+    }
+
+    function fetchSystemStats() {
+        if (!isConnected || !socket.connected) return;
+        socket.emit('system_stats_get', (stats) => {
+            if (!stats || !stats.ok) return;
+            state.systemStats = stats;
+            if (typeof stats.brightnessSupported === 'boolean') {
+                state.brightnessSupported = stats.brightnessSupported;
+            }
+            if (typeof stats.brightness === 'number') {
+                state.brightness = stats.brightness;
+            }
+            updateBrightnessUi();
+            renderSystemVitals(stats);
+        });
+    }
+
+    if (refreshStatsBtn) {
+        refreshStatsBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            haptic(10);
+            if (systemVitalsLine) systemVitalsLine.textContent = 'Refreshing PC status…';
+            fetchSystemStats();
+        });
+    }
+
+    // Two-Way Clipboard Sync
+    async function copyToPhoneClipboard(text) {
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch {
+            // fallback below
+        }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch {
+            return false;
+        }
+    }
+
+    function sendClipboardToPc(paste) {
+        if (!isConnected) return showToast('Offline', true);
+        if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
+        const text = clipboardInput ? clipboardInput.value : '';
+        if (!text.trim()) {
+            showToast('Type or paste text first', true);
+            if (clipboardInput) clipboardInput.focus();
+            return;
+        }
+        haptic(12);
+        socket.emit('clipboard_set', { text, paste: Boolean(paste) }, (res) => {
+            if (res && res.ok && clipboardInput) {
+                clipboardInput.value = '';
+            }
+        });
+    }
+
+    if (clipboardSendBtn) clipboardSendBtn.addEventListener('click', () => sendClipboardToPc(false));
+    if (clipboardPasteBtn) clipboardPasteBtn.addEventListener('click', () => sendClipboardToPc(true));
+    if (clipboardOpenUrlBtn) {
+        clipboardOpenUrlBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
+            const rawUrl = clipboardInput ? clipboardInput.value.trim() : '';
+            if (!rawUrl) {
+                showToast('Enter a website link first', true);
+                if (clipboardInput) clipboardInput.focus();
+                return;
+            }
+            haptic(12);
+            socket.emit('open_url_on_pc', { url: rawUrl }, (res) => {
+                if (res && res.ok && clipboardInput) {
+                    clipboardInput.value = '';
+                }
+            });
+        });
+    }
+    if (clipboardInput) {
+        clipboardInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                sendClipboardToPc(false);
+            }
+        });
+    }
+    if (clipboardPullBtn) {
+        clipboardPullBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
+            haptic(12);
+            socket.emit('clipboard_get', async (res) => {
+                if (!res || !res.ok) {
+                    showToast(res?.error || 'Could not read PC clipboard', true);
+                    return;
+                }
+                const txt = String(res.text || '');
+                state.pulledClipboard = txt;
+                if (!txt) {
+                    if (clipboardPreviewRow) clipboardPreviewRow.classList.add('hidden');
+                    showToast('PC clipboard is empty');
+                    return;
+                }
+                if (clipboardPreviewText) clipboardPreviewText.textContent = txt;
+                if (clipboardPreviewRow) clipboardPreviewRow.classList.remove('hidden');
+                const copied = await copyToPhoneClipboard(txt);
+                showToast(copied ? 'Copied PC clipboard to device!' : 'Fetched PC clipboard — tap Copy');
+            });
+        });
+    }
+    if (clipboardCopyLocalBtn) {
+        clipboardCopyLocalBtn.addEventListener('click', async () => {
+            if (!state.pulledClipboard) return;
+            const ok = await copyToPhoneClipboard(state.pulledClipboard);
+            showToast(ok ? 'Copied!' : 'Could not copy automatically', !ok);
+        });
+    }
+
+    // Scheduled Sleep Timer
+    let timerTickInterval = null;
+
+    function formatTimerSeconds(totalSeconds) {
+        const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const sec = s % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+    }
+
+    function getTimerActionLabel(action) {
+        if (action === 'privacy_lock') return 'Privacy Lock';
+        if (action === 'display_off') return 'Screen Off';
+        if (action === 'shutdown') return 'Shut Down';
+        return 'Sleep';
+    }
+
+    function updateSleepTimerUi() {
+        const t = state.sleepTimer;
+        const endsAtMs = t && t.active && t.endsAt ? new Date(t.endsAt).getTime() : 0;
+        const remaining = endsAtMs > 0 ? Math.max(0, Math.ceil((endsAtMs - Date.now()) / 1000)) : 0;
+        const active = Boolean(t && t.active && remaining > 0);
+
+        if (openTimerBtn) {
+            openTimerBtn.classList.toggle('timer-running', active);
+            openTimerBtn.textContent = active ? formatTimerSeconds(remaining) : 'Timer';
+        }
+        if (sleepTimerBanner && sleepTimerBannerText) {
+            sleepTimerBanner.classList.toggle('hidden', !active);
+            if (active) {
+                const actionLabel = getTimerActionLabel(t.action);
+                sleepTimerBannerText.textContent = `${actionLabel} in ${formatTimerSeconds(remaining)}`;
+            }
+        }
+        if (timerModalActive && timerModalCountdown && timerModalStatus) {
+            timerModalActive.classList.toggle('hidden', !active);
+            if (active) {
+                timerModalCountdown.textContent = formatTimerSeconds(remaining);
+                timerModalStatus.textContent = `${getTimerActionLabel(t.action)} scheduled${t.setBy ? ` by ${t.setBy}` : ''}`;
+            }
+        }
+
+        if (active && !timerTickInterval) {
+            timerTickInterval = setInterval(updateSleepTimerUi, 1000);
+        } else if (!active && timerTickInterval) {
+            clearInterval(timerTickInterval);
+            timerTickInterval = null;
+        }
+    }
+
+    function cancelSleepTimer() {
+        if (!isConnected) return showToast('Offline', true);
+        haptic(14);
+        socket.emit('sleep_timer_set', { minutes: 0 });
+    }
+
+    if (openTimerBtn && sleepTimerModal) {
+        openTimerBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep && !getPerms().canShutdown) return showToast('Restricted by PC owner', true);
+            updateSleepTimerUi();
+            updatePowerControls();
+            sleepTimerModal.classList.remove('hidden');
+        });
+    }
+    if (closeTimerModal && sleepTimerModal) {
+        closeTimerModal.addEventListener('click', () => sleepTimerModal.classList.add('hidden'));
+    }
+    if (timerCloseBtn && sleepTimerModal) {
+        timerCloseBtn.addEventListener('click', () => sleepTimerModal.classList.add('hidden'));
+    }
+    if (timerCancelBtn) timerCancelBtn.addEventListener('click', cancelSleepTimer);
+    if (bannerCancelTimerBtn) bannerCancelTimerBtn.addEventListener('click', cancelSleepTimer);
+
+    document.querySelectorAll('.timer-chip[data-mins]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            const mins = Number(chip.dataset.mins) || 30;
+            if (timerCustomMinutes) timerCustomMinutes.value = String(mins);
+            document.querySelectorAll('.timer-chip').forEach((c) => c.classList.toggle('active', c === chip));
+        });
+    });
+
+    if (timerCustomMinutes) {
+        timerCustomMinutes.addEventListener('input', () => {
+            const cur = Number(timerCustomMinutes.value);
+            document.querySelectorAll('.timer-chip').forEach((c) => {
+                c.classList.toggle('active', Number(c.dataset.mins) === cur);
+            });
+        });
+    }
+
+    document.querySelectorAll('.timer-action-btn[data-timer-action]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (btn.disabled) return;
+            selectedTimerAction = btn.dataset.timerAction;
+            document.querySelectorAll('.timer-action-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+    });
+
+    if (timerStartBtn) {
+        timerStartBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            const mins = Math.round(Number(timerCustomMinutes?.value) || 0);
+            if (!Number.isFinite(mins) || mins < 1 || mins > 480) {
+                showToast('Enter between 1 and 480 minutes', true);
+                return;
+            }
+            haptic(16);
+            socket.emit('sleep_timer_set', { minutes: mins, action: selectedTimerAction }, (res) => {
+                if (res && res.ok && sleepTimerModal) {
+                    sleepTimerModal.classList.add('hidden');
+                }
+            });
+        });
+    }
+
+    socket.on('sleep_timer_update', (timerPayload) => {
+        state.sleepTimer = timerPayload || { active: false };
+        updateSleepTimerUi();
+    });
+
+    // Live PC Screen Peek Modal
+    let screenAutoTimer = null;
+    let screenAutoEnabled = false;
+    let screenRequestInFlight = false;
+
+    function stopScreenAutoRefresh() {
+        clearInterval(screenAutoTimer);
+        screenAutoTimer = null;
+        screenAutoEnabled = false;
+        if (screenAutoBtn) {
+            screenAutoBtn.textContent = 'Auto (3s): Off';
+            screenAutoBtn.classList.remove('is-active-toggle');
+        }
+    }
+
+    function closeScreenModalView() {
+        stopScreenAutoRefresh();
+        if (screenModal) screenModal.classList.add('hidden');
+    }
+
+    function capturePcScreen() {
+        if (!isConnected || screenRequestInFlight) return;
+        screenRequestInFlight = true;
+        if (screenRefreshBtn) screenRefreshBtn.disabled = true;
+        if (screenStatusText) screenStatusText.textContent = 'Refreshing snapshot…';
+        socket.emit('screen_capture', (res) => {
+            screenRequestInFlight = false;
+            if (screenRefreshBtn) screenRefreshBtn.disabled = false;
+            if (!res || !res.ok || !res.imageDataUrl) {
+                if (screenPlaceholder) {
+                    screenPlaceholder.textContent = res?.error || 'Could not capture PC screen.';
+                    screenPlaceholder.classList.remove('hidden');
+                }
+                if (screenStatusText) screenStatusText.textContent = res?.error || 'Capture failed';
+                return;
+            }
+            if (screenPreviewImg) {
+                screenPreviewImg.src = res.imageDataUrl;
+                screenPreviewImg.classList.remove('hidden');
+            }
+            if (screenPlaceholder) screenPlaceholder.classList.add('hidden');
+            if (screenStatusText) {
+                const ts = res.capturedAt ? new Date(res.capturedAt).toLocaleTimeString() : 'Just now';
+                screenStatusText.textContent = `Updated ${ts}${res.simulated ? ' (preview)' : ''} · Tap screen to click`;
+            }
+        });
+    }
+
+    let screenTapDotTimer = null;
+    if (screenPreviewImg) {
+        screenPreviewImg.addEventListener('click', (e) => {
+            if (!isConnected || screenPreviewImg.classList.contains('hidden')) return;
+            if (!getPerms().canLockSleep) {
+                showToast('Restricted by PC owner', true);
+                return;
+            }
+            const rect = screenPreviewImg.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const natW = screenPreviewImg.naturalWidth || rect.width;
+            const natH = screenPreviewImg.naturalHeight || rect.height;
+            const containerRatio = rect.width / rect.height;
+            const mediaRatio = natW / natH;
+            let drawW = rect.width;
+            let drawH = rect.height;
+            let offsetX = 0;
+            let offsetY = 0;
+            if (mediaRatio > containerRatio) {
+                drawH = rect.width / mediaRatio;
+                offsetY = (rect.height - drawH) / 2;
+            } else {
+                drawW = rect.height * mediaRatio;
+                offsetX = (rect.width - drawW) / 2;
+            }
+            const relX = (e.clientX - rect.left - offsetX) / drawW;
+            const relY = (e.clientY - rect.top - offsetY) / drawH;
+            if (relX < 0 || relX > 1 || relY < 0 || relY > 1) return;
+
+            const nx = Math.max(0, Math.min(1, relX));
+            const ny = Math.max(0, Math.min(1, relY));
+            if (screenTapDot && screenPreviewFrame) {
+                const frameRect = screenPreviewFrame.getBoundingClientRect();
+                screenTapDot.style.left = `${e.clientX - frameRect.left}px`;
+                screenTapDot.style.top = `${e.clientY - frameRect.top}px`;
+                screenTapDot.classList.remove('hidden');
+                clearTimeout(screenTapDotTimer);
+                screenTapDotTimer = setTimeout(() => screenTapDot.classList.add('hidden'), 480);
+            }
+
+            haptic(12);
+            if (screenStatusText) screenStatusText.textContent = 'Clicked PC screen…';
+            socket.emit('screen_tap', { nx, ny, button: 'left' }, (res) => {
+                if (res && res.ok) {
+                    setTimeout(() => {
+                        if (screenModal && !screenModal.classList.contains('hidden')) capturePcScreen();
+                    }, 350);
+                } else if (res?.error) {
+                    showToast(res.error, true);
+                }
+            });
+        });
+    }
+
+    if (openScreenBtn && screenModal) {
+        openScreenBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
+            haptic(12);
+            screenModal.classList.remove('hidden');
+            capturePcScreen();
+        });
+    }
+    if (closeScreenModal) closeScreenModal.addEventListener('click', closeScreenModalView);
+    if (screenRefreshBtn) {
+        screenRefreshBtn.addEventListener('click', () => {
+            haptic(10);
+            capturePcScreen();
+        });
+    }
+    if (screenAutoBtn) {
+        screenAutoBtn.addEventListener('click', () => {
+            haptic(10);
+            if (screenAutoEnabled) {
+                stopScreenAutoRefresh();
+            } else {
+                screenAutoEnabled = true;
+                screenAutoBtn.textContent = 'Auto (3s): On';
+                screenAutoBtn.classList.add('is-active-toggle');
+                capturePcScreen();
+                screenAutoTimer = setInterval(() => {
+                    if (screenModal && !screenModal.classList.contains('hidden')) {
+                        capturePcScreen();
+                    } else {
+                        stopScreenAutoRefresh();
+                    }
+                }, 3000);
+            }
+        });
+    }
+    if (screenPrivacyBtn) {
+        screenPrivacyBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            haptic(16);
+            if (state.privacyLocked) performPrivacyUnlock();
+            else socket.emit('privacy_lock');
+            setTimeout(() => {
+                if (screenModal && !screenModal.classList.contains('hidden')) capturePcScreen();
+            }, 600);
+        });
+    }
+
+    // Running PC Apps / Windows Modal
+    function renderRunningAppsList(apps) {
+        if (!runningAppsList) return;
+        runningAppsList.innerHTML = '';
+        if (!Array.isArray(apps) || apps.length === 0) {
+            const empty = document.createElement('p');
+            empty.className = 'empty-state-block';
+            empty.textContent = 'No open desktop windows detected.';
+            runningAppsList.appendChild(empty);
+            return;
+        }
+        apps.forEach((app) => {
+            const row = document.createElement('div');
+            row.className = 'running-app-row';
+
+            const info = document.createElement('div');
+            info.className = 'running-app-info';
+
+            const titleEl = document.createElement('span');
+            titleEl.className = 'running-app-title';
+            titleEl.textContent = app.title || app.name;
+
+            const procEl = document.createElement('span');
+            procEl.className = 'running-app-proc';
+            procEl.textContent = app.name || `PID ${app.pid}`;
+
+            info.appendChild(titleEl);
+            info.appendChild(procEl);
+
+            const actions = document.createElement('div');
+            actions.className = 'running-app-actions';
+
+            const focusBtn = document.createElement('button');
+            focusBtn.type = 'button';
+            focusBtn.className = 'btn-edit';
+            focusBtn.textContent = 'Focus';
+            focusBtn.addEventListener('click', () => {
+                haptic(10);
+                socket.emit('running_app_action', { pid: app.pid, action: 'focus' });
+            });
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn-danger-sm';
+            closeBtn.textContent = 'Close';
+            closeBtn.addEventListener('click', () => {
+                haptic(14);
+                closeBtn.disabled = true;
+                socket.emit('running_app_action', { pid: app.pid, action: 'close' }, (res) => {
+                    if (res && res.ok) {
+                        setTimeout(loadRunningApps, 250);
+                    } else {
+                        closeBtn.disabled = false;
+                    }
+                });
+            });
+
+            actions.appendChild(focusBtn);
+            actions.appendChild(closeBtn);
+            row.appendChild(info);
+            row.appendChild(actions);
+            runningAppsList.appendChild(row);
+        });
+    }
+
+    function loadRunningApps() {
+        if (!isConnected) return;
+        if (runningAppsStatus) runningAppsStatus.textContent = 'Loading open windows…';
+        socket.emit('running_apps_get', (res) => {
+            if (!res || !res.ok) {
+                if (runningAppsStatus) runningAppsStatus.textContent = res?.error || 'Could not load open windows.';
+                renderRunningAppsList([]);
+                return;
+            }
+            const list = res.apps || [];
+            if (runningAppsStatus) {
+                runningAppsStatus.textContent = `${list.length} open window${list.length === 1 ? '' : 's'}${res.simulated ? ' (preview)' : ''}`;
+            }
+            renderRunningAppsList(list);
+        });
+    }
+
+    if (openAppsBtn && runningAppsModal) {
+        openAppsBtn.addEventListener('click', () => {
+            if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
+            haptic(12);
+            runningAppsModal.classList.remove('hidden');
+            loadRunningApps();
+        });
+    }
+    if (closeAppsModal && runningAppsModal) {
+        closeAppsModal.addEventListener('click', () => runningAppsModal.classList.add('hidden'));
+    }
+    if (appsRefreshBtn) {
+        appsRefreshBtn.addEventListener('click', () => {
+            haptic(10);
+            loadRunningApps();
+        });
+    }
 
     function ensureLiveConnection() {
         if (!socket) return;
