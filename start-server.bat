@@ -30,7 +30,9 @@ if not exist "node_modules\qrcode" (
 )
 
 :launch_relay
-echo Starting Relay in the background...
+echo Restarting Relay with latest files...
+powershell -NoProfile -WindowStyle Hidden -Command "Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*server*index.js*') -or ($_.Name -eq 'index.exe' -and $_.ExecutablePath -like '*remote-pc-control*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+timeout /t 1 /nobreak >nul
 wscript.exe //nologo "%~dp0run_hidden.vbs"
 powershell -NoProfile -WindowStyle Hidden -Command "$deadline = (Get-Date).AddSeconds(6); while ((Get-Date) -lt $deadline) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { break } } catch {}; Start-Sleep -Milliseconds 250 }" >nul 2>&1
 start "" "http://localhost:3000/admin"
