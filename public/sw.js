@@ -1,5 +1,5 @@
-const CACHE_NAME = 'relay-v24';
-const SHELL_ASSETS = ['/', '/index.html', '/style.css?v=24', '/app-picker.js?v=24', '/app.js?v=24', '/manifest.json'];
+const CACHE_NAME = 'relay-v26';
+const SHELL_ASSETS = ['/', '/index.html', '/style.css?v=26', '/app-picker.js?v=26', '/app.js?v=26', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
     event.waitUntil(

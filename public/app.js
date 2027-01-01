@@ -67,6 +67,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const confirmOk = document.getElementById('confirm-ok');
     const confirmCancel = document.getElementById('confirm-cancel');
     const confirmClose = document.getElementById('confirm-close');
+    const confirmScheduleBtn = document.getElementById('confirm-schedule-btn');
 
     const QUICK_APPS = [
         { label: 'Spotify', value: 'https://open.spotify.com' },
@@ -116,6 +117,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Privacy Lock, Volume, Media, Brightness & Trackpad elements
     const privacyLockBtn = document.getElementById('privacy-lock-btn');
+    const privacyLockSub = privacyLockBtn ? privacyLockBtn.querySelector('.privacy-sublabel') : null;
     const unlockPcBtn = document.getElementById('unlock-pc-btn');
     const unlockPcSub = document.getElementById('unlock-pc-sub');
     const displayOffBtn = document.getElementById('display-off-btn');
@@ -409,10 +411,17 @@ document.addEventListener('DOMContentLoaded', () => {
         toastTimeoutId = setTimeout(() => toastEl.classList.add('hidden'), 2800);
     }
 
-    function openConfirm(title, message) {
+    function openConfirm(title, message, options = {}) {
         return new Promise((resolve) => {
             confirmTitle.textContent = title;
             confirmMessage.textContent = message;
+            const scheduleAction = options && options.scheduleAction ? String(options.scheduleAction) : '';
+            if (confirmScheduleBtn) {
+                confirmScheduleBtn.classList.toggle('hidden', !scheduleAction);
+                if (scheduleAction) {
+                    confirmScheduleBtn.textContent = `Set ${title} Timer Instead`;
+                }
+            }
             confirmModal.classList.remove('hidden');
 
             const cleanup = (result) => {
@@ -420,14 +429,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 confirmOk.removeEventListener('click', onOk);
                 confirmCancel.removeEventListener('click', onCancel);
                 confirmClose.removeEventListener('click', onCancel);
+                if (confirmScheduleBtn) confirmScheduleBtn.removeEventListener('click', onSchedule);
                 resolve(result);
             };
             const onOk = () => cleanup(true);
             const onCancel = () => cleanup(false);
+            const onSchedule = () => {
+                cleanup(false);
+                if (scheduleAction) openTimerModalWithAction(scheduleAction);
+            };
 
             confirmOk.addEventListener('click', onOk);
             confirmCancel.addEventListener('click', onCancel);
             confirmClose.addEventListener('click', onCancel);
+            if (confirmScheduleBtn) confirmScheduleBtn.addEventListener('click', onSchedule);
         });
     }
 
@@ -541,6 +556,11 @@ document.addEventListener('DOMContentLoaded', () => {
     function updatePrivacyUi() {
         const locked = Boolean(state.privacyLocked);
         if (privacyLockBtn) privacyLockBtn.classList.toggle('is-locked', locked);
+        if (privacyLockSub) {
+            privacyLockSub.textContent = locked
+                ? 'Active on PC · Tap Unlock PC'
+                : '12-hour clock · Low power';
+        }
         if (unlockPcBtn) unlockPcBtn.classList.toggle('is-locked', locked);
         if (unlockPcSub) {
             unlockPcSub.textContent = locked
@@ -623,14 +643,16 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         // Reset selected timer action if current choice is no longer permitted
-        if (selectedTimerAction === 'shutdown' && !perms.canShutdown) {
+        const isShutdownChoice = selectedTimerAction === 'shutdown' || selectedTimerAction === 'restart';
+        if (isShutdownChoice && !perms.canShutdown) {
             selectedTimerAction = 'sleep';
-        } else if (selectedTimerAction !== 'shutdown' && !perms.canLockSleep && perms.canShutdown) {
+        } else if (!isShutdownChoice && !perms.canLockSleep && perms.canShutdown) {
             selectedTimerAction = 'shutdown';
         }
         document.querySelectorAll('.timer-action-btn[data-timer-action]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.timerAction === selectedTimerAction);
         });
+        updateTimerStartButtonUi();
         if (timerStartBtn) {
             timerStartBtn.disabled = !isConnected || !canUseAnyTimer;
         }
@@ -785,6 +807,9 @@ document.addEventListener('DOMContentLoaded', () => {
         updateWorkspaceTabs();
         renderWorkspaces();
         stopScreenAutoRefresh();
+        clearTimeout(screenGuardTimer);
+        screenRequestInFlight = false;
+        if (screenRefreshBtn) screenRefreshBtn.disabled = false;
 
         if (isPairing) {
             clearTimeout(pairTimeoutId);
@@ -1407,7 +1432,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (action === 'shutdown' || action === 'restart') {
                 const ok = await openConfirm(
                     originalLabel,
-                    `Are you sure you want to ${originalLabel.toLowerCase()} ${state.pcName}?`
+                    `Are you sure you want to ${originalLabel.toLowerCase()} ${state.pcName}?`,
+                    { scheduleAction: action }
                 );
                 if (!ok) return;
             }
@@ -1448,7 +1474,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             haptic(20);
-            socket.emit('privacy_lock');
+            if (privacyLockSub) privacyLockSub.textContent = 'Locking PC…';
+            privacyLockBtn.disabled = true;
+            let settled = false;
+            const guardTimer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                updatePowerControls();
+                updatePrivacyUi();
+            }, 3000);
+            socket.emit('privacy_lock', (res) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guardTimer);
+                updatePowerControls();
+                if (res && res.ok) {
+                    state.privacyLocked = true;
+                }
+                updatePrivacyUi();
+                if (res && res.ok === false && res.error) {
+                    showToast(res.error, true);
+                }
+            });
         });
     }
 
@@ -1992,10 +2039,34 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getTimerActionLabel(action) {
+        if (action === 'lock') return 'Lock';
         if (action === 'privacy_lock') return 'Privacy Lock';
         if (action === 'display_off') return 'Screen Off';
+        if (action === 'restart') return 'Restart';
         if (action === 'shutdown') return 'Shut Down';
         return 'Sleep';
+    }
+
+    function updateTimerStartButtonUi() {
+        if (!timerStartBtn) return;
+        const label = getTimerActionLabel(selectedTimerAction);
+        timerStartBtn.textContent = `Schedule ${label}`;
+        const dangerAction = selectedTimerAction === 'shutdown' || selectedTimerAction === 'restart';
+        timerStartBtn.classList.toggle('btn-danger', dangerAction);
+        timerStartBtn.classList.toggle('btn-save', !dangerAction);
+    }
+
+    function openTimerModalWithAction(action) {
+        if (!sleepTimerModal) return;
+        if (!isConnected) return showToast('Offline', true);
+        const perms = getPerms();
+        if (!perms.canLockSleep && !perms.canShutdown) return showToast('Restricted by PC owner', true);
+        if (action) {
+            selectedTimerAction = action;
+        }
+        updateSleepTimerUi();
+        updatePowerControls();
+        sleepTimerModal.classList.remove('hidden');
     }
 
     function updateSleepTimerUi() {
@@ -2039,11 +2110,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (openTimerBtn && sleepTimerModal) {
         openTimerBtn.addEventListener('click', () => {
-            if (!isConnected) return showToast('Offline', true);
-            if (!getPerms().canLockSleep && !getPerms().canShutdown) return showToast('Restricted by PC owner', true);
-            updateSleepTimerUi();
-            updatePowerControls();
-            sleepTimerModal.classList.remove('hidden');
+            openTimerModalWithAction();
         });
     }
     if (closeTimerModal && sleepTimerModal) {
@@ -2077,6 +2144,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btn.disabled) return;
             selectedTimerAction = btn.dataset.timerAction;
             document.querySelectorAll('.timer-action-btn').forEach((b) => b.classList.toggle('active', b === btn));
+            updateTimerStartButtonUi();
         });
     });
 
@@ -2106,6 +2174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let screenAutoTimer = null;
     let screenAutoEnabled = false;
     let screenRequestInFlight = false;
+    let screenGuardTimer = null;
 
     function stopScreenAutoRefresh() {
         clearInterval(screenAutoTimer);
@@ -2119,6 +2188,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function closeScreenModalView() {
         stopScreenAutoRefresh();
+        clearTimeout(screenGuardTimer);
+        screenRequestInFlight = false;
+        if (screenRefreshBtn) screenRefreshBtn.disabled = false;
         if (screenModal) screenModal.classList.add('hidden');
     }
 
@@ -2127,7 +2199,19 @@ document.addEventListener('DOMContentLoaded', () => {
         screenRequestInFlight = true;
         if (screenRefreshBtn) screenRefreshBtn.disabled = true;
         if (screenStatusText) screenStatusText.textContent = 'Refreshing snapshot…';
+        clearTimeout(screenGuardTimer);
+        let settled = false;
+        screenGuardTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            screenRequestInFlight = false;
+            if (screenRefreshBtn) screenRefreshBtn.disabled = false;
+            if (screenStatusText) screenStatusText.textContent = 'Capture timed out — tap Refresh';
+        }, 16000);
         socket.emit('screen_capture', (res) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(screenGuardTimer);
             screenRequestInFlight = false;
             if (screenRefreshBtn) screenRefreshBtn.disabled = false;
             if (!res || !res.ok || !res.imageDataUrl) {
@@ -2243,12 +2327,23 @@ document.addEventListener('DOMContentLoaded', () => {
     if (screenPrivacyBtn) {
         screenPrivacyBtn.addEventListener('click', () => {
             if (!isConnected) return showToast('Offline', true);
+            if (!getPerms().canLockSleep) return showToast('Restricted by PC owner', true);
             haptic(16);
-            if (state.privacyLocked) performPrivacyUnlock();
-            else socket.emit('privacy_lock');
+            if (state.privacyLocked) {
+                performPrivacyUnlock();
+            } else {
+                socket.emit('privacy_lock', (res) => {
+                    if (res && res.ok) {
+                        state.privacyLocked = true;
+                        updatePrivacyUi();
+                    } else if (res && res.error) {
+                        showToast(res.error, true);
+                    }
+                });
+            }
             setTimeout(() => {
                 if (screenModal && !screenModal.classList.contains('hidden')) capturePcScreen();
-            }, 600);
+            }, 800);
         });
     }
 

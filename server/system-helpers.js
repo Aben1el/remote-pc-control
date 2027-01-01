@@ -1,6 +1,6 @@
 // Pure validation, permission, and formatting helpers for Relay system features
 
-const SLEEP_TIMER_ACTIONS = new Set(['sleep', 'privacy_lock', 'display_off', 'shutdown']);
+const SLEEP_TIMER_ACTIONS = new Set(['sleep', 'lock', 'privacy_lock', 'display_off', 'restart', 'shutdown']);
 const MEDIA_ACTIONS = new Set(['play_pause', 'next', 'prev']);
 const SHORTCUT_NAMES = new Set(['desktop', 'alttab', 'taskview', 'paste', 'undo', 'screenshot']);
 const PROTECTED_PROCESSES = new Set([
@@ -36,12 +36,12 @@ function normalizeSleepTimerRequest(payload, permissions = {}) {
         return { ok: false, error: 'Unsupported timer action.' };
     }
 
-    if (action === 'shutdown') {
+    if (action === 'shutdown' || action === 'restart') {
         if (!permissions.canShutdown) {
-            return { ok: false, denied: true, error: 'Your role does not have permission to schedule Shut Down.' };
+            return { ok: false, denied: true, error: 'Your role does not have permission to schedule Shut Down or Restart.' };
         }
     } else if (!permissions.canLockSleep) {
-        return { ok: false, denied: true, error: 'Your role does not have permission to schedule Sleep, Screen Off, or Privacy Lock.' };
+        return { ok: false, denied: true, error: 'Your role does not have permission to schedule Sleep, Lock, Screen Off, or Privacy Lock.' };
     }
 
     return { ok: true, cancel: false, minutes, action };

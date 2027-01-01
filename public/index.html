@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=24">
+    <link rel="stylesheet" href="style.css?v=26">
 </head>
 <body class="mobile-body">
     <div class="background-glow"></div>
@@ -394,6 +394,7 @@
                 <button type="button" class="btn btn-danger" id="confirm-ok">Confirm</button>
                 <button type="button" class="btn btn-cancel" id="confirm-cancel">Cancel</button>
             </div>
+            <button type="button" id="confirm-schedule-btn" class="btn btn-subtle full-width-btn hidden" style="margin-top: 8px;">Set Timer Instead</button>
         </div>
     </div>
 
@@ -420,11 +421,11 @@
         </div>
     </div>
 
-    <!-- Sleep Timer Modal -->
+    <!-- Power Timer Modal -->
     <div id="sleep-timer-modal" class="modal hidden">
         <div class="modal-content glass-panel confirm-modal-content">
             <div class="modal-header">
-                <h3>Sleep Timer</h3>
+                <h3>Power Timer</h3>
                 <button type="button" class="btn-close" id="close-timer-modal" aria-label="Close">&times;</button>
             </div>
             <div id="timer-modal-active" class="timer-modal-active hidden">
@@ -447,12 +448,14 @@
             <p class="field-label" style="margin: 12px 0 8px;">Action</p>
             <div class="segmented-control timer-action-segment" role="group" aria-label="Scheduled timer action">
                 <button type="button" class="segment-btn timer-action-btn active" data-timer-action="sleep" data-perm="canLockSleep">Sleep</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="shutdown" data-perm="canShutdown">Shut Down</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="restart" data-perm="canShutdown">Restart</button>
+                <button type="button" class="segment-btn timer-action-btn" data-timer-action="lock" data-perm="canLockSleep">Lock</button>
                 <button type="button" class="segment-btn timer-action-btn" data-timer-action="privacy_lock" data-perm="canLockSleep">Privacy Lock</button>
                 <button type="button" class="segment-btn timer-action-btn" data-timer-action="display_off" data-perm="canLockSleep">Screen Off</button>
-                <button type="button" class="segment-btn timer-action-btn" data-timer-action="shutdown" data-perm="canShutdown">Shut Down</button>
             </div>
             <div class="modal-actions">
-                <button type="button" id="timer-start-btn" class="btn btn-save">Start Timer</button>
+                <button type="button" id="timer-start-btn" class="btn btn-save">Schedule Sleep</button>
                 <button type="button" id="timer-close-btn" class="btn btn-cancel">Close</button>
             </div>
         </div>
@@ -495,7 +498,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script src="app-picker.js?v=24"></script>
-    <script src="app.js?v=24"></script>
+    <script src="app-picker.js?v=26"></script>
+    <script src="app.js?v=26"></script>
 </body>
 </html>

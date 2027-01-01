@@ -379,7 +379,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const active = Boolean(timerData && timerData.active && remaining > 0);
         adminTimerBar.classList.toggle('hidden', !active);
         if (active) {
-            const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+            const labelMap = { sleep: 'Sleep', lock: 'Lock', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', restart: 'Restart', shutdown: 'Shut Down' };
             const actionLabel = labelMap[timerData.action] || timerData.action;
             const bySuffix = timerData.setBy ? ` (set by ${timerData.setBy})` : '';
             adminTimerText.textContent = `Scheduled: ${actionLabel} in ${formatAdminCountdown(remaining)}${bySuffix}`;

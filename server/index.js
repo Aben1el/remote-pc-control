@@ -1656,7 +1656,7 @@ io.on('connection', (socket) => {
             action: check.action,
             setBy: 'Admin'
         });
-        const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+        const labelMap = { sleep: 'Sleep', lock: 'Lock', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', restart: 'Restart', shutdown: 'Shut Down' };
         const actionLabel = labelMap[check.action] || check.action;
         addActivity('Admin', 'power', `Scheduled ${actionLabel} in ${check.minutes}m`);
         broadcastToAuthedDevices('sleep_timer_update', timerPayload);
@@ -1838,7 +1838,7 @@ io.on('connection', (socket) => {
         const normalizedAction = action === 'shut_down' ? 'shutdown' : action;
         const perms = auth.info.permissions;
 
-        if ((normalizedAction === 'sleep' || normalizedAction === 'lock' || normalizedAction === 'display_off') && !perms.canLockSleep) {
+        if ((normalizedAction === 'sleep' || normalizedAction === 'lock' || normalizedAction === 'privacy_lock' || normalizedAction === 'display_off') && !perms.canLockSleep) {
             addActivity(auth.info.name, 'denied', `Blocked "${normalizedAction}" (permission denied)`);
             await emitAdminUpdate();
             socket.emit('command_status', { success: false, message: 'Your role does not have permission for Lock/Sleep.' });
@@ -1999,48 +1999,54 @@ io.on('connection', (socket) => {
         });
     });
 
-    socket.on('privacy_lock', async () => {
+    socket.on('privacy_lock', async (ack) => {
         const auth = getAuthDevice();
         if (!auth) {
             socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
             return;
         }
         if (!auth.info.permissions.canLockSleep) {
             addActivity(auth.info.name, 'denied', 'Blocked Privacy Lock (permission denied)');
             await emitAdminUpdate();
-            socket.emit('command_status', { success: false, message: 'Your role does not allow locking this PC.' });
+            const msg = 'Your role does not allow locking this PC.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof ack === 'function') ack({ ok: false, error: msg });
             return;
         }
         const res = winCtrl.lockPrivacy();
         if (!res.ok) {
-            socket.emit('command_status', { success: false, message: res.error || 'Could not enable Privacy Lock.' });
+            const msg = res.error || 'Could not enable Privacy Lock.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof ack === 'function') ack({ ok: false, error: msg });
             return;
         }
         addActivity(auth.info.name, 'power', 'Enabled Privacy Lock');
         await emitAdminUpdate();
-        socket.emit('command_status', {
-            success: true,
-            message: IS_WINDOWS ? 'Privacy Lock enabled' : 'Privacy Lock enabled (preview)'
-        });
+        const msg = IS_WINDOWS ? 'Privacy Lock enabled' : 'Privacy Lock enabled (preview)';
+        socket.emit('command_status', { success: true, message: msg });
+        if (typeof ack === 'function') ack({ ok: true, message: msg });
     });
 
-    socket.on('privacy_unlock', async () => {
+    socket.on('privacy_unlock', async (ack) => {
         const auth = getAuthDevice();
         if (!auth) {
             socket.emit('auth_required');
+            if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
             return;
         }
         if (!auth.info.permissions.canLockSleep) {
-            socket.emit('command_status', { success: false, message: 'Your role does not allow unlocking this PC.' });
+            const msg = 'Your role does not allow unlocking this PC.';
+            socket.emit('command_status', { success: false, message: msg });
+            if (typeof ack === 'function') ack({ ok: false, error: msg });
             return;
         }
         winCtrl.unlockPrivacy();
         addActivity(auth.info.name, 'power', 'Unlocked Privacy Lock');
         await emitAdminUpdate();
-        socket.emit('command_status', {
-            success: true,
-            message: IS_WINDOWS ? 'PC unlocked!' : 'PC unlocked (preview)'
-        });
+        const msg = IS_WINDOWS ? 'PC unlocked!' : 'PC unlocked (preview)';
+        socket.emit('command_status', { success: true, message: msg });
+        if (typeof ack === 'function') ack({ ok: true, message: msg });
     });
 
     socket.on('volume_set', (payload) => {
@@ -2363,7 +2369,7 @@ io.on('connection', (socket) => {
             action: check.action,
             setBy: auth.info.name
         });
-        const labelMap = { sleep: 'Sleep', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', shutdown: 'Shut Down' };
+        const labelMap = { sleep: 'Sleep', lock: 'Lock', privacy_lock: 'Privacy Lock', display_off: 'Screen Off', restart: 'Restart', shutdown: 'Shut Down' };
         const actionLabel = labelMap[check.action] || check.action;
         addActivity(auth.info.name, 'power', `Scheduled ${actionLabel} in ${check.minutes}m`);
         broadcastToAuthedDevices('sleep_timer_update', timerPayload);

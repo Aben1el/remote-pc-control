@@ -11,6 +11,17 @@ const {
 } = require('./system-helpers');
 
 const IS_WINDOWS = process.platform === 'win32';
+const POWERSHELL_EXE = (() => {
+    if (!IS_WINDOWS) return 'powershell.exe';
+    const candidate = path.join(
+        process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe'
+    );
+    return fs.existsSync(candidate) ? candidate : 'powershell.exe';
+})();
 
 function writePs1(filename, content) {
     const filePath = path.join(os.tmpdir(), filename);
@@ -42,13 +53,13 @@ function escapeSendKeysText(text) {
 
 function createWindowsController({ onVolumeChange, onPrivacyChange, onPrivacyError, onClipboardRead }) {
     let helperProc = null;
-    let privacyProc = null;
     let privacyLocked = false;
     let volumeState = { level: 50, muted: false };
     let brightnessState = { level: null, supported: !IS_WINDOWS };
     let helperReady = false;
     const pendingQueue = [];
     let screenBusy = false;
+    const pendingScreenCallbacks = new Map();
     let statsInFlightPromise = null;
     let lastStatsResult = null;
     let lastStatsAt = 0;
@@ -73,13 +84,24 @@ function createWindowsController({ onVolumeChange, onPrivacyChange, onPrivacyErr
     }
 
     function buildHelperScript() {
-        // Pure PowerShell + inline C# for zero-dependency CoreAudio + Win32 input
+        // Pure PowerShell + inline C# for zero-dependency CoreAudio, Win32 input, Screen Capture, and Privacy Lock
         return `
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -TypeDefinition @"
+$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 public static class RelayNative {
     [StructLayout(LayoutKind.Sequential)]
@@ -91,7 +113,11 @@ public static class RelayNative {
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public const uint MOVE = 0x0001;
     public const uint LEFTDOWN = 0x0002;
     public const uint LEFTUP = 0x0004;
@@ -101,6 +127,183 @@ public static class RelayNative {
     public const uint KEYUP = 0x0002;
     public const uint WM_SYSCOMMAND = 0x0112;
     public const int SC_MONITORPOWER = 0xF170;
+    public const int SW_SHOW = 5;
+    public const uint SWP_FRAMECHANGED = 0x0020;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    private static readonly object StdoutLock = new object();
+
+    public static void EmitJson(string json) {
+        lock (StdoutLock) {
+            Console.WriteLine(json);
+            Console.Out.Flush();
+        }
+    }
+
+    public static string JsonEscape(string s) {
+        if (string.IsNullOrEmpty(s)) return "";
+        StringBuilder sb = new StringBuilder(s.Length + 8);
+        for (int i = 0; i < s.Length; i++) {
+            char c = s[i];
+            if (c == (char)92) { sb.Append((char)92); sb.Append((char)92); }
+            else if (c == (char)34) { sb.Append((char)92); sb.Append((char)34); }
+            else if (c == (char)13) continue;
+            else if (c == (char)10) { sb.Append((char)92); sb.Append('n'); }
+            else if (c == (char)9) { sb.Append((char)92); sb.Append('t'); }
+            else if (c < (char)32) continue;
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    public static void WakeDisplay() {
+        PostMessage((IntPtr)0xffff, WM_SYSCOMMAND, (IntPtr)SC_MONITORPOWER, (IntPtr)(-1));
+        mouse_event(MOVE, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    public static void DisplayOff() {
+        Thread.Sleep(150);
+        PostMessage((IntPtr)0xffff, WM_SYSCOMMAND, (IntPtr)SC_MONITORPOWER, (IntPtr)2);
+    }
+
+    public static string CapturePrimaryScreenBase64(out string errorMsg) {
+        errorMsg = null;
+        try {
+            SetProcessDPIAware();
+            Rectangle bounds = Screen.PrimaryScreen != null
+                ? Screen.PrimaryScreen.Bounds
+                : SystemInformation.VirtualScreen;
+            if (bounds.Width <= 0 || bounds.Height <= 0) {
+                errorMsg = "PC display is unavailable or asleep.";
+                return null;
+            }
+            using (Bitmap bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb)) {
+                using (Graphics g = Graphics.FromImage(bmp)) {
+                    g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+                }
+                int maxW = 1280;
+                Bitmap targetBmp = bmp;
+                Bitmap scaled = null;
+                try {
+                    if (bounds.Width > maxW) {
+                        int newH = Math.Max(1, (int)Math.Round(bounds.Height * (maxW / (double)bounds.Width)));
+                        scaled = new Bitmap(maxW, newH, PixelFormat.Format24bppRgb);
+                        using (Graphics gs = Graphics.FromImage(scaled)) {
+                            gs.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            gs.DrawImage(bmp, 0, 0, maxW, newH);
+                        }
+                        targetBmp = scaled;
+                    }
+                    ImageCodecInfo jpegCodec = null;
+                    foreach (ImageCodecInfo codec in ImageCodecInfo.GetImageEncoders()) {
+                        if (string.Equals(codec.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase)) {
+                            jpegCodec = codec;
+                            break;
+                        }
+                    }
+                    using (MemoryStream ms = new MemoryStream()) {
+                        if (jpegCodec != null) {
+                            using (EncoderParameters encParams = new EncoderParameters(1))
+                            using (EncoderParameter ep = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L)) {
+                                encParams.Param[0] = ep;
+                                targetBmp.Save(ms, jpegCodec, encParams);
+                            }
+                        } else {
+                            targetBmp.Save(ms, ImageFormat.Png);
+                        }
+                        return Convert.ToBase64String(ms.ToArray());
+                    }
+                } finally {
+                    if (scaled != null) scaled.Dispose();
+                }
+            }
+        } catch (Exception ex) {
+            string raw = ex.Message ?? "Screen capture failed.";
+            if (raw.IndexOf("handle is invalid", StringComparison.OrdinalIgnoreCase) >= 0) {
+                errorMsg = "Windows lock screen or sleeping display blocks capture. Unlock Windows or wake the screen first.";
+            } else {
+                errorMsg = raw;
+            }
+            return null;
+        }
+    }
+
+    public static void EmitScreenCapture(string reqId) {
+        string errMsg = null;
+        string b64 = CapturePrimaryScreenBase64(out errMsg);
+        string escReq = JsonEscape(reqId ?? "");
+        if (!string.IsNullOrEmpty(b64)) {
+            EmitJson("{\\"type\\":\\"screen\\",\\"reqId\\":\\"" + escReq + "\\",\\"ok\\":true,\\"b64\\":\\"" + b64 + "\\"}");
+        } else {
+            EmitJson("{\\"type\\":\\"screen\\",\\"reqId\\":\\"" + escReq + "\\",\\"ok\\":false,\\"error\\":\\"" + JsonEscape(errMsg ?? "Could not capture PC screen.") + "\\"}");
+        }
+    }
+
+    public static void EmitClipboard(string reqId, string text) {
+        EmitJson("{\\"type\\":\\"clipboard\\",\\"reqId\\":\\"" + JsonEscape(reqId ?? "") + "\\",\\"text\\":\\"" + JsonEscape(text ?? "") + "\\"}");
+    }
+
+    private static readonly object PrivacyLockObj = new object();
+    private static RelayPrivacyForm ActivePrivacyForm = null;
+    private static bool PrivacyCancelRequested = false;
+
+    public static void OpenPrivacyLock() {
+        lock (PrivacyLockObj) {
+            PrivacyCancelRequested = false;
+            if (ActivePrivacyForm != null && !ActivePrivacyForm.IsDisposed) {
+                try {
+                    ActivePrivacyForm.BeginInvoke((Action)(() => ActivePrivacyForm.ForceFront()));
+                    EmitJson("{\\"type\\":\\"privacy\\",\\"locked\\":true}");
+                    return;
+                } catch {
+                    ActivePrivacyForm = null;
+                }
+            }
+        }
+        Thread t = new Thread(() => {
+            try {
+                SetProcessDPIAware();
+                Application.EnableVisualStyles();
+                using (RelayPrivacyForm form = new RelayPrivacyForm()) {
+                    lock (PrivacyLockObj) {
+                        if (PrivacyCancelRequested) {
+                            return;
+                        }
+                        ActivePrivacyForm = form;
+                    }
+                    Application.Run(form);
+                }
+            } catch (Exception ex) {
+                EmitJson("{\\"type\\":\\"privacy\\",\\"locked\\":false,\\"error\\":\\"" + JsonEscape(ex.Message) + "\\"}");
+            } finally {
+                lock (PrivacyLockObj) { ActivePrivacyForm = null; }
+                EmitJson("{\\"type\\":\\"privacy\\",\\"locked\\":false}");
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    public static void ClosePrivacyLock() {
+        WakeDisplay();
+        RelayPrivacyForm target = null;
+        lock (PrivacyLockObj) {
+            PrivacyCancelRequested = true;
+            if (ActivePrivacyForm != null && !ActivePrivacyForm.IsDisposed) {
+                target = ActivePrivacyForm;
+            }
+        }
+        if (target != null) {
+            try {
+                target.BeginInvoke((Action)(() => target.UnlockAndClose()));
+                return;
+            } catch {
+                // fall through
+            }
+        }
+        EmitJson("{\\"type\\":\\"privacy\\",\\"locked\\":false}");
+    }
 
     public static void TapKey(byte vk) {
         keybd_event(vk, 0, 0, UIntPtr.Zero);
@@ -178,12 +381,278 @@ public static class RelayNative {
         v.SetMute(muted, Guid.Empty);
     }
 }
+
+public sealed class RelayPrivacyForm : Form {
+    private readonly Rectangle _bounds;
+    private readonly float _px, _py, _pw, _ph;
+    private readonly float _cardW, _cardH, _leftCardX, _rightCardX, _cardY, _splitY, _splitThickness, _totalClockW;
+    private readonly GraphicsPath _leftCardPath, _rightCardPath;
+    private readonly Font _digitFont, _ampmFont, _hintFont;
+    private readonly SolidBrush _brushCard, _brushDigit, _brushSplit, _brushHint;
+    private readonly StringFormat _sfCenter, _sfTypo;
+    private readonly System.Windows.Forms.Timer _clockTimer;
+    private readonly System.Windows.Forms.Timer _sleepTimer;
+    private readonly System.Windows.Forms.Timer _ensureVisibleTimer;
+    private string _hourStr = "";
+    private string _minStr = "";
+    private string _ampmStr = "";
+    private bool _displayResting = false;
+    private bool _cursorHidden = false;
+    private Point _lastMouse;
+
+    public RelayPrivacyForm() {
+        _bounds = SystemInformation.VirtualScreen;
+        Rectangle primary = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : _bounds;
+        _px = primary.Left - _bounds.Left;
+        _py = primary.Top - _bounds.Top;
+        _pw = Math.Max(320f, primary.Width);
+        _ph = Math.Max(240f, primary.Height);
+        float cx = _px + (_pw / 2f);
+        float cy = _py + (_ph / 2f);
+
+        _cardW = (float)Math.Min(_pw * 0.375, _ph * 0.62);
+        _cardH = _cardW * 1.03f;
+        if (_cardH > (_ph * 0.72f)) {
+            _cardH = _ph * 0.72f;
+            _cardW = _cardH / 1.03f;
+        }
+        float cardGap = _cardW * 0.085f;
+        float cardRadius = Math.Max(18f, _cardW * 0.095f);
+        _totalClockW = (_cardW * 2f) + cardGap;
+        _leftCardX = cx - (_totalClockW / 2f);
+        _rightCardX = _leftCardX + _cardW + cardGap;
+        _cardY = cy - (_cardH / 2f);
+        _splitY = _cardY + (_cardH / 2f);
+        _splitThickness = Math.Max(3f, (float)Math.Round(_cardH * 0.011));
+
+        _leftCardPath = CreateRoundedRect(_leftCardX, _cardY, _cardW, _cardH, cardRadius);
+        _rightCardPath = CreateRoundedRect(_rightCardX, _cardY, _cardW, _cardH, cardRadius);
+
+        _digitFont = SafePickFont(new string[] { "Bahnschrift", "Franklin Gothic Demi Cond", "Arial Narrow", "Segoe UI", "Arial" }, _cardH * 0.62f, FontStyle.Bold);
+        _ampmFont = SafePickFont(new string[] { "Bahnschrift", "Segoe UI", "Arial" }, Math.Max(14f, _cardH * 0.088f), FontStyle.Bold);
+        _hintFont = SafePickFont(new string[] { "Segoe UI", "Arial" }, Math.Max(11f, _ph * 0.013f), FontStyle.Regular);
+
+        _brushCard = new SolidBrush(Color.FromArgb(11, 12, 13));
+        _brushDigit = new SolidBrush(Color.FromArgb(204, 206, 208));
+        _brushSplit = new SolidBrush(Color.Black);
+        _brushHint = new SolidBrush(Color.FromArgb(46, 50, 58));
+
+        _sfCenter = new StringFormat(StringFormat.GenericTypographic);
+        _sfCenter.Alignment = StringAlignment.Center;
+        _sfCenter.LineAlignment = StringAlignment.Center;
+        _sfTypo = (StringFormat)StringFormat.GenericTypographic.Clone();
+
+        this.DoubleBuffered = true;
+        this.FormBorderStyle = FormBorderStyle.None;
+        this.StartPosition = FormStartPosition.Manual;
+        this.Location = new Point(_bounds.Left, _bounds.Top);
+        this.Size = new Size(_bounds.Width, _bounds.Height);
+        this.BackColor = Color.Black;
+        this.TopMost = true;
+        this.ShowInTaskbar = false;
+        this.KeyPreview = true;
+        _lastMouse = Control.MousePosition;
+
+        _clockTimer = new System.Windows.Forms.Timer();
+        _clockTimer.Tick += (s, e) => UpdateClock();
+
+        _sleepTimer = new System.Windows.Forms.Timer();
+        _sleepTimer.Interval = 120000;
+        _sleepTimer.Tick += (s, e) => {
+            _sleepTimer.Stop();
+            _clockTimer.Stop();
+            _displayResting = true;
+            RelayNative.PostMessage((IntPtr)0xffff, RelayNative.WM_SYSCOMMAND, (IntPtr)RelayNative.SC_MONITORPOWER, (IntPtr)2);
+        };
+
+        _ensureVisibleTimer = new System.Windows.Forms.Timer();
+        _ensureVisibleTimer.Interval = 140;
+        _ensureVisibleTimer.Tick += (s, e) => {
+            _ensureVisibleTimer.Stop();
+            ForceFront();
+            UpdateClock();
+        };
+
+        UpdateClock();
+    }
+
+    private static Font SafePickFont(string[] candidates, float sizePx, FontStyle preferredStyle) {
+        try {
+            using (InstalledFontCollection ifc = new InstalledFontCollection()) {
+                foreach (string name in candidates) {
+                    foreach (FontFamily fam in ifc.Families) {
+                        if (!string.Equals(fam.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+                        float adjusted = sizePx;
+                        if (string.Equals(name, "Arial Narrow", StringComparison.OrdinalIgnoreCase)) adjusted *= 1.12f;
+                        else if (string.Equals(name, "Segoe UI", StringComparison.OrdinalIgnoreCase)) adjusted *= 0.90f;
+                        try {
+                            if (fam.IsStyleAvailable(preferredStyle)) {
+                                return new Font(fam, adjusted, preferredStyle, GraphicsUnit.Pixel);
+                            }
+                            if (fam.IsStyleAvailable(FontStyle.Regular)) {
+                                return new Font(fam, adjusted, FontStyle.Regular, GraphicsUnit.Pixel);
+                            }
+                        } catch {
+                            // try next candidate
+                        }
+                    }
+                }
+            }
+        } catch {
+            // fallback below
+        }
+        try {
+            return new Font(FontFamily.GenericSansSerif, sizePx * 0.90f, FontStyle.Regular, GraphicsUnit.Pixel);
+        } catch {
+            return (Font)SystemFonts.DefaultFont.Clone();
+        }
+    }
+
+    private static GraphicsPath CreateRoundedRect(float x, float y, float w, float h, float r) {
+        GraphicsPath path = new GraphicsPath();
+        float d = r * 2f;
+        path.AddArc(x, y, d, d, 180f, 90f);
+        path.AddArc(x + w - d, y, d, d, 270f, 90f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+        path.AddArc(x, y + h - d, d, d, 90f, 90f);
+        path.CloseFigure();
+        return path;
+    }
+
+    private void UpdateClock() {
+        DateTime now = DateTime.Now;
+        _hourStr = now.ToString("h", CultureInfo.InvariantCulture);
+        _minStr = now.ToString("mm", CultureInfo.InvariantCulture);
+        _ampmStr = now.ToString("tt", CultureInfo.InvariantCulture).ToUpperInvariant();
+        int msToNext = ((60 - now.Second) * 1000) - now.Millisecond + 180;
+        if (msToNext < 1000) msToNext = 60000;
+        _clockTimer.Interval = msToNext;
+        this.Invalidate();
+    }
+
+    private void ResetDisplayRest() {
+        _sleepTimer.Stop();
+        _displayResting = false;
+        RelayNative.WakeDisplay();
+        UpdateClock();
+        _clockTimer.Start();
+        _sleepTimer.Start();
+    }
+
+    public void ForceFront() {
+        if (this.IsDisposed) return;
+        this.WindowState = FormWindowState.Normal;
+        this.Location = new Point(_bounds.Left, _bounds.Top);
+        this.Size = new Size(_bounds.Width, _bounds.Height);
+        this.TopMost = false;
+        this.TopMost = true;
+        RelayNative.ShowWindow(this.Handle, RelayNative.SW_SHOW);
+        RelayNative.SetWindowPos(
+            this.Handle,
+            RelayNative.HWND_TOPMOST,
+            _bounds.Left,
+            _bounds.Top,
+            _bounds.Width,
+            _bounds.Height,
+            RelayNative.SWP_FRAMECHANGED | RelayNative.SWP_SHOWWINDOW
+        );
+        RelayNative.SetForegroundWindow(this.Handle);
+        this.BringToFront();
+        this.Activate();
+    }
+
+    public void UnlockAndClose() {
+        _clockTimer.Stop();
+        _sleepTimer.Stop();
+        _ensureVisibleTimer.Stop();
+        if (_cursorHidden) {
+            try { Cursor.Show(); } catch { }
+            _cursorHidden = false;
+        }
+        this.Close();
+    }
+
+    protected override void OnShown(EventArgs e) {
+        base.OnShown(e);
+        if (!_cursorHidden) {
+            try { Cursor.Hide(); _cursorHidden = true; } catch { }
+        }
+        ForceFront();
+        _clockTimer.Start();
+        _sleepTimer.Start();
+        _ensureVisibleTimer.Start();
+        RelayNative.EmitJson("{\\"type\\":\\"privacy\\",\\"locked\\":true}");
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.Clear(Color.Black);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+        g.FillPath(_brushCard, _leftCardPath);
+        g.FillPath(_brushCard, _rightCardPath);
+
+        float numOffsetY = _cardH * 0.025f;
+        RectangleF leftRect = new RectangleF(_leftCardX, _cardY + numOffsetY, _cardW, _cardH);
+        RectangleF rightRect = new RectangleF(_rightCardX, _cardY + numOffsetY, _cardW, _cardH);
+
+        g.DrawString(_hourStr, _digitFont, _brushDigit, leftRect, _sfCenter);
+        g.DrawString(_minStr, _digitFont, _brushDigit, rightRect, _sfCenter);
+
+        float ampmX = _leftCardX + (_cardW * 0.068f);
+        float ampmY = _cardY + (_cardH * 0.095f);
+        g.DrawString(_ampmStr, _ampmFont, _brushDigit, ampmX, ampmY, _sfTypo);
+
+        float creaseY = _splitY - (_splitThickness / 2f);
+        g.FillRectangle(_brushSplit, _leftCardX, creaseY, _totalClockW, _splitThickness);
+
+        RectangleF hintRect = new RectangleF(_px, _py + _ph - (_ph * 0.055f), _pw, _ph * 0.036f);
+        g.DrawString("Unlock from Relay  |  Ctrl + Alt + Shift + U", _hintFont, _brushHint, hintRect, _sfCenter);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e) {
+        if (e.Control && e.Alt && e.Shift && e.KeyCode == Keys.U) {
+            UnlockAndClose();
+            return;
+        }
+        e.Handled = true;
+        if (_displayResting) ResetDisplayRest();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        Point cur = Control.MousePosition;
+        if (Math.Abs(cur.X - _lastMouse.X) > 6 || Math.Abs(cur.Y - _lastMouse.Y) > 6) {
+            _lastMouse = cur;
+            if (_displayResting) ResetDisplayRest();
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        _clockTimer.Stop();
+        _sleepTimer.Stop();
+        _ensureVisibleTimer.Stop();
+        if (_cursorHidden) {
+            try { Cursor.Show(); } catch { }
+            _cursorHidden = false;
+        }
+        _digitFont.Dispose(); _ampmFont.Dispose(); _hintFont.Dispose();
+        _brushCard.Dispose(); _brushDigit.Dispose(); _brushSplit.Dispose(); _brushHint.Dispose();
+        _leftCardPath.Dispose(); _rightCardPath.Dispose();
+        _sfCenter.Dispose(); _sfTypo.Dispose();
+        base.OnFormClosing(e);
+    }
+}
 "@
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}
+$ErrorActionPreference = 'SilentlyContinue'
 [RelayNative]::SetProcessDPIAware() | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::WriteLine('{"type":"ready"}')
-[Console]::Out.Flush()
+[RelayNative]::EmitJson('{"type":"ready"}')
 
 while ($true) {
     $line = [Console]::ReadLine()
@@ -196,16 +665,14 @@ while ($true) {
             'vol_get' {
                 $lvl = [math]::Round([RelayNative]::GetVolume() * 100)
                 $mut = [RelayNative]::GetMute()
-                [Console]::WriteLine((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
-                [Console]::Out.Flush()
+                [RelayNative]::EmitJson((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
             }
             'vol_set' {
                 $target = [float]([double]$msg.level / 100.0)
                 [RelayNative]::SetVolume($target)
                 $lvl = [math]::Round([RelayNative]::GetVolume() * 100)
                 $mut = [RelayNative]::GetMute()
-                [Console]::WriteLine((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
-                [Console]::Out.Flush()
+                [RelayNative]::EmitJson((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
             }
             'vol_mute' {
                 if ($null -ne $msg.muted) {
@@ -216,8 +683,7 @@ while ($true) {
                 }
                 $lvl = [math]::Round([RelayNative]::GetVolume() * 100)
                 $mut = [RelayNative]::GetMute()
-                [Console]::WriteLine((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
-                [Console]::Out.Flush()
+                [RelayNative]::EmitJson((@{ type='vol'; level=$lvl; muted=$mut } | ConvertTo-Json -Compress))
             }
             'mouse_move' {
                 $p = New-Object RelayNative+POINT
@@ -248,15 +714,22 @@ while ($true) {
                 }
             }
             'wake_display' {
-                [RelayNative]::PostMessage([IntPtr]0xffff, [RelayNative]::WM_SYSCOMMAND, [IntPtr][RelayNative]::SC_MONITORPOWER, [IntPtr](-1)) | Out-Null
-                [RelayNative]::mouse_event([RelayNative]::MOVE, 0, 0, 0, [UIntPtr]::Zero)
+                [RelayNative]::WakeDisplay()
             }
             'display_off' {
-                Start-Sleep -Milliseconds 150
-                [RelayNative]::PostMessage([IntPtr]0xffff, [RelayNative]::WM_SYSCOMMAND, [IntPtr][RelayNative]::SC_MONITORPOWER, [IntPtr]2) | Out-Null
+                [RelayNative]::DisplayOff()
+            }
+            'privacy_lock' {
+                [RelayNative]::OpenPrivacyLock()
+            }
+            'privacy_unlock' {
+                [RelayNative]::ClosePrivacyLock()
+            }
+            'screen_capture' {
+                [RelayNative]::EmitScreenCapture([string]$msg.reqId)
             }
             'screen_tap' {
-                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bounds = if ([System.Windows.Forms.Screen]::PrimaryScreen) { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds } else { [System.Windows.Forms.SystemInformation]::VirtualScreen }
                 $nx = [Math]::Max(0.0, [Math]::Min(1.0, [double]$msg.nx))
                 $ny = [Math]::Max(0.0, [Math]::Min(1.0, [double]$msg.ny))
                 $tx = $bounds.X + [int][Math]::Round($nx * [Math]::Max(0, $bounds.Width - 1))
@@ -305,8 +778,7 @@ while ($true) {
                     $clipText = [System.Windows.Forms.Clipboard]::GetText()
                     if ($clipText.Length -gt 20000) { $clipText = $clipText.Substring(0, 20000) }
                 }
-                [Console]::WriteLine((@{ type='clipboard'; reqId=$msg.reqId; text=$clipText } | ConvertTo-Json -Compress))
-                [Console]::Out.Flush()
+                [RelayNative]::EmitClipboard([string]$msg.reqId, $clipText)
             }
         }
     } catch { }
@@ -322,7 +794,7 @@ while ($true) {
         try {
             const helperPath = writePs1('relay-helper.ps1', buildHelperScript());
             helperProc = spawn(
-                'powershell.exe',
+                POWERSHELL_EXE,
                 ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helperPath],
                 { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
             );
@@ -332,10 +804,14 @@ while ($true) {
             return false;
         }
 
+        let lastHelperError = '';
         if (helperProc.stderr) {
             helperProc.stderr.on('data', (chunk) => {
                 const msg = chunk.toString().trim();
-                if (msg) console.error(`[WinHelper] ${msg}`);
+                if (msg) {
+                    lastHelperError = msg.split(/\r?\n/)[0].slice(0, 180);
+                    console.error(`[WinHelper] ${msg}`);
+                }
             });
         }
 
@@ -352,6 +828,17 @@ while ($true) {
                     sendHelperCommand({ cmd: 'vol_get' });
                 } else if (msg.type === 'vol') {
                     setVolumeState(msg.level, msg.muted);
+                } else if (msg.type === 'privacy') {
+                    setPrivacyState(Boolean(msg.locked));
+                    if (msg.error && typeof onPrivacyError === 'function') {
+                        onPrivacyError(`Privacy Lock could not open (${msg.error})`);
+                    }
+                } else if (msg.type === 'screen') {
+                    const cb = msg.reqId ? pendingScreenCallbacks.get(msg.reqId) : null;
+                    if (cb) {
+                        pendingScreenCallbacks.delete(msg.reqId);
+                        cb(msg);
+                    }
                 } else if (msg.type === 'clipboard') {
                     if (typeof onClipboardRead === 'function') {
                         onClipboardRead({ reqId: msg.reqId, text: typeof msg.text === 'string' ? msg.text : '' });
@@ -364,11 +851,25 @@ while ($true) {
 
         helperProc.on('exit', () => {
             try { rl.close(); } catch { /* ignore */ }
+            const hadPrivacyPending = privacyLocked || pendingQueue.some((q) => q && q.cmd === 'privacy_lock');
+            pendingQueue.length = 0;
             helperProc = null;
             helperReady = false;
+            screenBusy = false;
+            setPrivacyState(false);
+            if (hadPrivacyPending && lastHelperError && typeof onPrivacyError === 'function') {
+                onPrivacyError(`Privacy Lock failed (${lastHelperError})`);
+            }
             for (const [reqId, cb] of pendingClipboardCallbacks.entries()) {
                 pendingClipboardCallbacks.delete(reqId);
                 try { cb(''); } catch { /* ignore */ }
+            }
+            const exitReason = lastHelperError
+                ? `Windows helper error: ${lastHelperError}`
+                : 'Windows helper exited — tap Refresh to try again.';
+            for (const [reqId, cb] of pendingScreenCallbacks.entries()) {
+                pendingScreenCallbacks.delete(reqId);
+                try { cb({ ok: false, error: exitReason }); } catch { /* ignore */ }
             }
         });
 
@@ -390,332 +891,17 @@ while ($true) {
         }
     }
 
-    function buildPrivacyOverlayScript() {
-        // Minimalist Fliqlo-style 12-hour Flip Clock Privacy Lock overlay across all monitors.
-        // Pure #000000 OLED background, two rounded dark charcoal flip cards with horizontal
-        // split crease, bold condensed digits, AM/PM in the top-left of the hour card.
-        // Low battery: 1 repaint/min (minute-aligned), Idle CPU priority, 2-min display sleep.
-        // Emergency local exit: Ctrl + Alt + Shift + U
-        return `
-$ErrorActionPreference = 'Stop'
-try {
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class RelayOverlayNative {
-    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-    public const uint WM_SYSCOMMAND = 0x0112;
-    public const int SC_MONITORPOWER = 0xF170;
-    public const int SW_SHOWNORMAL = 1;
-    public const uint SWP_FRAMECHANGED = 0x0020;
-    public const uint SWP_SHOWWINDOW = 0x0040;
-}
-"@
-
-[RelayOverlayNative]::SetProcessDPIAware() | Out-Null
-[System.Windows.Forms.Application]::EnableVisualStyles()
-[System.Windows.Forms.Cursor]::Hide()
-
-$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$px = [float]($primary.Left - $bounds.Left)
-$py = [float]($primary.Top - $bounds.Top)
-$pw = [float]$primary.Width
-$ph = [float]$primary.Height
-$cx = [float]($px + ($pw / 2.0))
-$cy = [float]($py + ($ph / 2.0))
-
-# Card geometry matching classic Fliqlo flip-clock proportions
-$cardW = [float][Math]::Min($pw * 0.375, $ph * 0.62)
-$cardH = [float]($cardW * 1.03)
-if ($cardH -gt ($ph * 0.72)) {
-    $cardH = [float]($ph * 0.72)
-    $cardW = [float]($cardH / 1.03)
-}
-$cardGap = [float]($cardW * 0.085)
-$cardRadius = [float][Math]::Max(18.0, $cardW * 0.095)
-$totalClockW = [float](($cardW * 2.0) + $cardGap)
-$leftCardX = [float]($cx - ($totalClockW / 2.0))
-$rightCardX = [float]($leftCardX + $cardW + $cardGap)
-$cardY = [float]($cy - ($cardH / 2.0))
-$splitY = [float]($cardY + ($cardH / 2.0))
-$splitThickness = [float][Math]::Max(3.0, [Math]::Round($cardH * 0.011))
-
-# Pick tall, clean, bold flip-clock font installed on Windows 10/11
-$installed = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
-$digitFamily = if ($installed -contains 'Bahnschrift SemiCondensed') { 'Bahnschrift SemiCondensed' }
-    elseif ($installed -contains 'Franklin Gothic Demi Cond') { 'Franklin Gothic Demi Cond' }
-    elseif ($installed -contains 'Arial Narrow') { 'Arial Narrow' }
-    elseif ($installed -contains 'Bahnschrift') { 'Bahnschrift' }
-    else { 'Segoe UI' }
-$ampmFamily = if ($installed -contains 'Bahnschrift SemiCondensed') { 'Bahnschrift SemiCondensed' }
-    elseif ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' }
-    else { 'Segoe UI' }
-
-$digitStyle = [System.Drawing.FontStyle]::Bold
-$digitPx = [float]($cardH * 0.64)
-if ($digitFamily -eq 'Arial Narrow') { $digitPx = [float]($cardH * 0.72) }
-if ($digitFamily -eq 'Segoe UI') { $digitPx = [float]($cardH * 0.56) }
-
-$digitFont = New-Object System.Drawing.Font($digitFamily, $digitPx, $digitStyle, [System.Drawing.GraphicsUnit]::Pixel)
-$ampmFont  = New-Object System.Drawing.Font($ampmFamily, [float][Math]::Max(14.0, $cardH * 0.088), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$hintFont  = New-Object System.Drawing.Font('Segoe UI', [float][Math]::Max(11.0, $ph * 0.013), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-
-$brushCard  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(11, 12, 13))
-$brushDigit = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(204, 206, 208))
-$brushSplit = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
-$brushHint  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(34, 37, 42))
-
-$sfCenter = New-Object System.Drawing.StringFormat([System.Drawing.StringFormat]::GenericTypographic)
-$sfCenter.Alignment = [System.Drawing.StringAlignment]::Center
-$sfCenter.LineAlignment = [System.Drawing.StringAlignment]::Center
-$sfTypo = [System.Drawing.StringFormat]::GenericTypographic.Clone()
-
-function New-RoundedRectPath {
-    param([float]$x, [float]$y, [float]$w, [float]$h, [float]$r)
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = [float]($r * 2.0)
-    $path.AddArc([float]$x, [float]$y, $d, $d, [float]180, [float]90)
-    $path.AddArc([float]($x + $w - $d), [float]$y, $d, $d, [float]270, [float]90)
-    $path.AddArc([float]($x + $w - $d), [float]($y + $h - $d), $d, $d, [float]0, [float]90)
-    $path.AddArc([float]$x, [float]($y + $h - $d), $d, $d, [float]90, [float]90)
-    $path.CloseFigure()
-    return $path
-}
-
-$leftCardPath = New-RoundedRectPath -x $leftCardX -y $cardY -w $cardW -h $cardH -r $cardRadius
-$rightCardPath = New-RoundedRectPath -x $rightCardX -y $cardY -w $cardW -h $cardH -r $cardRadius
-
-$invariant = [System.Globalization.CultureInfo]::InvariantCulture
-$script:hourStr = ''
-$script:minStr = ''
-$script:ampmStr = ''
-$script:displayResting = $false
-$script:lastMouse = [System.Windows.Forms.Control]::MousePosition
-
-$form = New-Object System.Windows.Forms.Form
-try {
-    $dbProp = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance')
-    if ($dbProp) { $dbProp.SetValue($form, $true, $null) }
-} catch { }
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-$form.Location = New-Object System.Drawing.Point([int]$bounds.Left, [int]$bounds.Top)
-$form.Size = New-Object System.Drawing.Size([int]$bounds.Width, [int]$bounds.Height)
-$form.BackColor = [System.Drawing.Color]::Black
-$form.TopMost = $true
-$form.ShowInTaskbar = $false
-$form.KeyPreview = $true
-
-$form.Add_Paint({
-    param($s, $e)
-    $g = $e.Graphics
-    $g.Clear([System.Drawing.Color]::Black)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-
-    # Draw left & right charcoal flip cards
-    $g.FillPath($brushCard, $leftCardPath)
-    $g.FillPath($brushCard, $rightCardPath)
-
-    # Slight optical nudge so bold numerals center perfectly across the flip crease
-    $numOffsetY = [float]($cardH * 0.025)
-    $leftRect = New-Object System.Drawing.RectangleF($leftCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
-    $rightRect = New-Object System.Drawing.RectangleF($rightCardX, [float]($cardY + $numOffsetY), $cardW, $cardH)
-
-    $g.DrawString($script:hourStr, $digitFont, $brushDigit, $leftRect, $sfCenter)
-    $g.DrawString($script:minStr, $digitFont, $brushDigit, $rightRect, $sfCenter)
-
-    # AM / PM tucked crisply in top-left corner of hour card
-    $ampmX = [float]($leftCardX + ($cardW * 0.068))
-    $ampmY = [float]($cardY + ($cardH * 0.095))
-    $g.DrawString($script:ampmStr, $ampmFont, $brushDigit, $ampmX, $ampmY, $sfTypo)
-
-    # Horizontal pure-black flip-clock split crease across both cards
-    $creaseY = [float]($splitY - ($splitThickness / 2.0))
-    $g.FillRectangle($brushSplit, $leftCardX, $creaseY, $totalClockW, $splitThickness)
-
-    # Whisper-quiet bottom hint
-    $hintRect = New-Object System.Drawing.RectangleF($px, [float]($py + $ph - ($ph * 0.055)), $pw, [float]($ph * 0.036))
-    $g.DrawString('Unlock from Relay  ·  Ctrl + Alt + Shift + U', $hintFont, $brushHint, $hintRect, $sfCenter)
-})
-
-$clockTimer = New-Object System.Windows.Forms.Timer
-$sleepTimer = New-Object System.Windows.Forms.Timer
-$sleepTimer.Interval = 120000
-
-function Update-Clock {
-    $now = Get-Date
-    $script:hourStr = $now.ToString('h', $invariant)
-    $script:minStr = $now.ToString('mm', $invariant)
-    $script:ampmStr = $now.ToString('tt', $invariant).ToUpperInvariant()
-
-    $msToNext = ((60 - $now.Second) * 1000) - $now.Millisecond + 180
-    if ($msToNext -lt 1000) { $msToNext = 60000 }
-    $clockTimer.Interval = $msToNext
-    $form.Invalidate()
-}
-
-function Show-OverlayWindow {
-    $form.Location = New-Object System.Drawing.Point([int]$bounds.Left, [int]$bounds.Top)
-    $form.Size = New-Object System.Drawing.Size([int]$bounds.Width, [int]$bounds.Height)
-    $form.TopMost = $false
-    $form.TopMost = $true
-    # Force SW_SHOWNORMAL + SWP_SHOWWINDOW to override inherited SW_HIDE from run_hidden.vbs
-    [RelayOverlayNative]::ShowWindow($form.Handle, [RelayOverlayNative]::SW_SHOWNORMAL) | Out-Null
-    [RelayOverlayNative]::SetWindowPos(
-        $form.Handle,
-        [RelayOverlayNative]::HWND_TOPMOST,
-        [int]$bounds.Left,
-        [int]$bounds.Top,
-        [int]$bounds.Width,
-        [int]$bounds.Height,
-        ([RelayOverlayNative]::SWP_FRAMECHANGED -bor [RelayOverlayNative]::SWP_SHOWWINDOW)
-    ) | Out-Null
-    [RelayOverlayNative]::SetForegroundWindow($form.Handle) | Out-Null
-    $form.BringToFront()
-    $form.Activate()
-}
-
-function Reset-DisplayRest {
-    $sleepTimer.Stop()
-    $script:displayResting = $false
-    Update-Clock
-    $clockTimer.Start()
-    $sleepTimer.Start()
-}
-
-$clockTimer.Add_Tick({ Update-Clock })
-
-$sleepTimer.Add_Tick({
-    $sleepTimer.Stop()
-    $clockTimer.Stop()
-    $script:displayResting = $true
-    [RelayOverlayNative]::PostMessage([IntPtr]0xffff, [RelayOverlayNative]::WM_SYSCOMMAND, [IntPtr][RelayOverlayNative]::SC_MONITORPOWER, [IntPtr]2) | Out-Null
-})
-
-$form.Add_KeyDown({
-    param($s, $e)
-    if ($e.Control -and $e.Alt -and $e.Shift -and $e.KeyCode -eq [System.Windows.Forms.Keys]::U) {
-        $clockTimer.Stop()
-        $sleepTimer.Stop()
-        [System.Windows.Forms.Cursor]::Show()
-        $form.Close()
-    } else {
-        $e.Handled = $true
-        if ($script:displayResting) { Reset-DisplayRest }
-    }
-})
-
-$form.Add_MouseMove({
-    param($s, $e)
-    $cur = [System.Windows.Forms.Control]::MousePosition
-    if ([Math]::Abs($cur.X - $script:lastMouse.X) -gt 6 -or [Math]::Abs($cur.Y - $script:lastMouse.Y) -gt 6) {
-        $script:lastMouse = $cur
-        if ($script:displayResting) { Reset-DisplayRest }
-    }
-})
-
-$form.Add_FormClosing({
-    param($s, $e)
-    $clockTimer.Stop()
-    $sleepTimer.Stop()
-    [System.Windows.Forms.Cursor]::Show()
-    $digitFont.Dispose(); $ampmFont.Dispose(); $hintFont.Dispose()
-    $brushCard.Dispose(); $brushDigit.Dispose(); $brushSplit.Dispose(); $brushHint.Dispose()
-    $leftCardPath.Dispose(); $rightCardPath.Dispose()
-    $sfCenter.Dispose(); $sfTypo.Dispose()
-})
-
-$ensureVisibleTimer = New-Object System.Windows.Forms.Timer
-$ensureVisibleTimer.Interval = 120
-$ensureVisibleTimer.Add_Tick({
-    $ensureVisibleTimer.Stop()
-    Show-OverlayWindow
-    Update-Clock
-    try {
-        [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
-    } catch { }
-})
-
-Update-Clock
-$null = $form.Handle
-$form.Show()
-Show-OverlayWindow
-$clockTimer.Start()
-$sleepTimer.Start()
-$ensureVisibleTimer.Start()
-[System.Windows.Forms.Application]::Run($form)
-} catch {
-    [Console]::Error.WriteLine($_.Exception.ToString())
-    exit 1
-}
-`.trim();
-    }
-
     function lockPrivacy() {
         if (!IS_WINDOWS) {
             setPrivacyState(true);
             return { ok: true, locked: true, simulated: true };
         }
-        if (privacyProc && !privacyProc.killed && privacyProc.exitCode === null) {
-            setPrivacyState(true);
-            return { ok: true, locked: true };
+        const ok = sendHelperCommand({ cmd: 'privacy_lock' });
+        if (!ok) {
+            return { ok: false, locked: false, error: 'Windows helper is unavailable.' };
         }
-        try {
-            const scriptPath = writePs1('relay-privacy-lock.ps1', buildPrivacyOverlayScript());
-            let lastStderr = '';
-            const startedAt = Date.now();
-            privacyProc = spawn(
-                'powershell.exe',
-                ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-                { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
-            );
-            setPrivacyState(true);
-            if (privacyProc.stderr) {
-                privacyProc.stderr.on('data', (chunk) => {
-                    const msg = chunk.toString().trim();
-                    if (msg) {
-                        lastStderr = `${lastStderr}\n${msg}`.trim().slice(-600);
-                        console.error(`[PrivacyLock] ${msg}`);
-                    }
-                });
-            }
-            privacyProc.on('exit', (code) => {
-                privacyProc = null;
-                setPrivacyState(false);
-                if (code && code !== 0) {
-                    const detail = lastStderr.split('\n')[0] || `Exited with code ${code}`;
-                    console.error(`[PrivacyLock] exited with code ${code}: ${detail}`);
-                    try {
-                        fs.writeFileSync(path.join(os.tmpdir(), 'relay-privacy-lock.log'), `${new Date().toISOString()} [${code}] ${lastStderr}\n`, 'utf8');
-                    } catch { /* ignore */ }
-                    if (Date.now() - startedAt < 10000 && typeof onPrivacyError === 'function') {
-                        onPrivacyError(`Privacy Lock could not open (${detail})`);
-                    }
-                }
-            });
-            privacyProc.on('error', (err) => {
-                console.error(`[PrivacyLock] spawn error: ${err.message}`);
-                privacyProc = null;
-                setPrivacyState(false);
-                if (typeof onPrivacyError === 'function') {
-                    onPrivacyError(`Privacy Lock failed: ${err.message}`);
-                }
-            });
-            return { ok: true, locked: true };
-        } catch (err) {
-            console.error(`Privacy lock failed: ${err.message}`);
-            return { ok: false, locked: false, error: 'Could not start Privacy Lock.' };
-        }
+        setPrivacyState(true);
+        return { ok: true, locked: true };
     }
 
     function unlockPrivacy() {
@@ -723,16 +909,10 @@ $ensureVisibleTimer.Start()
             setPrivacyState(false);
             return { ok: true, locked: false, simulated: true };
         }
-        // Wake monitor if it went into low-power rest mode during Privacy Lock
-        sendHelperCommand({ cmd: 'wake_display' });
-        if (privacyProc && !privacyProc.killed) {
-            try {
-                privacyProc.kill();
-            } catch {
-                // ignore
-            }
+        const ok = sendHelperCommand({ cmd: 'privacy_unlock' });
+        if (!ok) {
+            sendHelperCommand({ cmd: 'wake_display' });
         }
-        privacyProc = null;
         setPrivacyState(false);
         return { ok: true, locked: false };
     }
@@ -898,7 +1078,7 @@ $ensureVisibleTimer.Start()
             const scriptPath = writePs1('relay-brightness.ps1', ps);
             return new Promise((resolve) => {
                 execFile(
-                    'powershell.exe',
+                    POWERSHELL_EXE,
                     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
                     { timeout: 5000, windowsHide: true },
                     (err) => {
@@ -956,82 +1136,36 @@ $ensureVisibleTimer.Start()
             return Promise.resolve({ ok: false, error: 'Capture already in progress.' });
         }
         screenBusy = true;
-        const ps = `
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class RelayScreenNative {
-    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-}
-"@
-[RelayScreenNative]::SetProcessDPIAware() | Out-Null
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = $null
-$scaled = $null
-$g = $null
-$ms = $null
-try {
-    $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-    $g.Dispose()
-    $g = $null
-
-    $maxW = 1280
-    $targetBmp = $bmp
-    if ($bounds.Width -gt $maxW) {
-        $newH = [int][Math]::Round($bounds.Height * ($maxW / [double]$bounds.Width))
-        $scaled = New-Object System.Drawing.Bitmap($maxW, $newH)
-        $g = [System.Drawing.Graphics]::FromImage($scaled)
-        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $g.DrawImage($bmp, 0, 0, $maxW, $newH)
-        $g.Dispose()
-        $g = $null
-        $targetBmp = $scaled
-    }
-
-    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-    $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]70)
-    $ms = New-Object System.IO.MemoryStream
-    $targetBmp.Save($ms, $jpegCodec, $encParams)
-    [Console]::WriteLine([Convert]::ToBase64String($ms.ToArray()))
-} finally {
-    if ($g) { $g.Dispose() }
-    if ($ms) { $ms.Dispose() }
-    if ($scaled) { $scaled.Dispose() }
-    if ($bmp) { $bmp.Dispose() }
-}
-`.trim();
-        let scriptPath;
-        try {
-            scriptPath = writePs1('relay-screen.ps1', ps);
-        } catch (e) {
-            screenBusy = false;
-            return Promise.resolve({ ok: false, error: `Could not prepare screen capture: ${e.message}` });
-        }
+        const reqId = `scr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         return new Promise((resolve) => {
-            execFile(
-                'powershell.exe',
-                ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-                { timeout: 9000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
-                (err, stdout) => {
-                    screenBusy = false;
-                    if (err || !stdout || !stdout.trim()) {
-                        resolve({ ok: false, error: 'Could not capture PC screen.' });
-                        return;
-                    }
-                    const b64 = stdout.trim().split(/\r?\n/).pop().trim();
+            const timer = setTimeout(() => {
+                pendingScreenCallbacks.delete(reqId);
+                screenBusy = false;
+                resolve({ ok: false, error: 'PC screen capture timed out — try again.' });
+            }, 14000);
+            pendingScreenCallbacks.set(reqId, (msg) => {
+                clearTimeout(timer);
+                screenBusy = false;
+                if (msg && msg.ok && msg.b64) {
                     resolve({
                         ok: true,
-                        imageDataUrl: `data:image/jpeg;base64,${b64}`,
+                        imageDataUrl: `data:image/jpeg;base64,${msg.b64}`,
                         capturedAt: new Date().toISOString()
                     });
+                } else {
+                    resolve({
+                        ok: false,
+                        error: (msg && msg.error) ? msg.error : 'Could not capture PC screen.'
+                    });
                 }
-            );
+            });
+            const sent = sendHelperCommand({ cmd: 'screen_capture', reqId });
+            if (!sent) {
+                clearTimeout(timer);
+                pendingScreenCallbacks.delete(reqId);
+                screenBusy = false;
+                resolve({ ok: false, error: 'Windows helper is unavailable.' });
+            }
         });
     }
 
@@ -1114,7 +1248,7 @@ $obj | ConvertTo-Json -Compress
 
         statsInFlightPromise = new Promise((resolve) => {
             execFile(
-                'powershell.exe',
+                POWERSHELL_EXE,
                 ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
                 { timeout: 6000, windowsHide: true },
                 (err, stdout) => {
@@ -1178,7 +1312,7 @@ if ($list.Count -eq 0) { '[]' } else { $list | ConvertTo-Json -Compress }
         }
         return new Promise((resolve) => {
             execFile(
-                'powershell.exe',
+                POWERSHELL_EXE,
                 ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
                 { timeout: 6000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
                 (err, stdout) => {
@@ -1265,7 +1399,7 @@ Write-Output (@{ ok=$true; name=$name; title=$title } | ConvertTo-Json -Compress
         }
         return new Promise((resolve) => {
             execFile(
-                'powershell.exe',
+                POWERSHELL_EXE,
                 ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
                 { timeout: 5000, windowsHide: true },
                 (err, stdout) => {
@@ -1289,13 +1423,9 @@ Write-Output (@{ ok=$true; name=$name; title=$title } | ConvertTo-Json -Compress
     }
 
     function shutdown() {
-        if (privacyProc && !privacyProc.killed) {
-            try { privacyProc.kill(); } catch { /* ignore */ }
-        }
         if (helperProc && !helperProc.killed) {
             try { helperProc.kill(); } catch { /* ignore */ }
         }
-        privacyProc = null;
         helperProc = null;
     }
 

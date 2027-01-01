@@ -55,6 +55,18 @@ test('normalizeSleepTimerRequest enforces durations and RBAC permissions', () =>
     const overMax = normalizeSleepTimerRequest({ minutes: 600, action: 'sleep' }, ownerPerms);
     assert.equal(overMax.ok, false);
 
+    const memberRestart = normalizeSleepTimerRequest({ minutes: 15, action: 'restart' }, memberPerms);
+    assert.equal(memberRestart.ok, false);
+    assert.equal(memberRestart.denied, true);
+
+    const ownerRestart = normalizeSleepTimerRequest({ minutes: 25, action: 'restart' }, ownerPerms);
+    assert.equal(ownerRestart.ok, true);
+    assert.equal(ownerRestart.action, 'restart');
+
+    const memberLock = normalizeSleepTimerRequest({ minutes: 10, action: 'lock' }, memberPerms);
+    assert.equal(memberLock.ok, true);
+    assert.equal(memberLock.action, 'lock');
+
     const guestLock = normalizeSleepTimerRequest({ minutes: 10, action: 'privacy_lock' }, guestPerms);
     assert.equal(guestLock.ok, false);
     assert.equal(guestLock.denied, true);
